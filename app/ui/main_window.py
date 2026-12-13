@@ -1,13 +1,43 @@
 """Minimal offline PySide6 student register UI."""
+import sqlite3
 import sys
-from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLineEdit,QPushButton,QTableWidget,QTableWidgetItem,QFormLayout,QDialog,QDialogButtonBox,QComboBox,QDateEdit,QMessageBox,QCheckBox,QFileDialog,QLabel)
+
 from PySide6.QtCore import QDate
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDateEdit,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.backup_service import BackupError, create_backup, restore_backup
 from app.database import initialize_database
-from app.student_service import save_student,search_students,deactivate_student,ValidationError
-from app.photo_service import set_current_photo, current_photo_path, PhotoError
+from app.photo_service import PhotoError, current_photo_path, set_current_photo
+from app.student_service import (
+    ValidationError,
+    deactivate_student,
+    save_student,
+    search_students,
+)
 from app.ui.fee_window import FeeWindow
 from app.ui.relations_window import RelationsWindow
-from app.backup_service import create_backup, restore_backup
+
 
 class StudentForm(QDialog):
     def __init__(self,parent=None,record=None):
@@ -76,7 +106,7 @@ class MainWindow(QMainWindow):
             if self._active_form.photo_source:
                 set_current_photo(saved_id,self._active_form.photo_source)
             self.refresh()
-        except (ValidationError,PhotoError) as e: QMessageBox.warning(self,"Cannot save",str(e))
+        except (ValidationError, PhotoError, SQLAlchemyError, OSError, ValueError) as e: QMessageBox.warning(self,"Cannot save",str(e))
     def deactivate(self):
         s=self.selected()
         if not s:return
@@ -91,13 +121,13 @@ class MainWindow(QMainWindow):
             path,_=QFileDialog.getSaveFileName(self,"Save AMS backup","ams-backup.zip","ZIP archive (*.zip)")
             if not path:return
             try: create_backup(path); QMessageBox.information(self,"Backup complete",f"Saved backup to {path}")
-            except Exception as exc: QMessageBox.warning(self,"Backup failed",str(exc))
+            except (BackupError, OSError, sqlite3.Error) as exc: QMessageBox.warning(self,"Backup failed",str(exc))
         else:
             path,_=QFileDialog.getOpenFileName(self,"Choose AMS backup","","ZIP archive (*.zip)")
             if not path:return
             if QMessageBox.question(self,"Restore backup","This replaces the local database and photo/audio files. Continue?")!=QMessageBox.Yes:return
             try: restore_backup(path); QMessageBox.information(self,"Restore complete","Restart AMS to use the restored data.")
-            except Exception as exc: QMessageBox.warning(self,"Restore failed",str(exc))
+            except (BackupError, OSError, sqlite3.Error) as exc: QMessageBox.warning(self,"Restore failed",str(exc))
     def open_relations(self):
         self.relations_window=RelationsWindow(self); self.relations_window.show()
     def open_fees(self):

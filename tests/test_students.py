@@ -1,6 +1,9 @@
 import pytest
-from app.models import Student
+from sqlalchemy.exc import IntegrityError
+
 from app import student_service as service
+from app.models import Student
+
 
 def data(**overrides):
     result={"first_name":"Amina","father_name":"Rahim","admission_date":"2026-12-13"}; result.update(overrides); return result
@@ -22,4 +25,4 @@ def test_edit_and_soft_deactivate():
 def test_database_rejects_bad_status():
     with service.SessionLocal() as db:
         db.add(Student(student_code="X",first_name="X",father_name="Y",admission_date="2026-01-01",status="Bogus",created_at="x",updated_at="x"))
-        with pytest.raises(Exception): db.commit()
+        with pytest.raises(IntegrityError): db.commit()

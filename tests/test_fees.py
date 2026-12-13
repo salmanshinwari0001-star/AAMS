@@ -1,8 +1,11 @@
 from datetime import date
 from decimal import Decimal
+
 import pytest
-from app.student_service import save_student
+
 from app import fee_service as fees
+from app.student_service import save_student
+
 
 def setup_plan():
     sid,_=save_student({"first_name":"Ahmad","father_name":"Hadi","admission_date":"2026-12-13"})

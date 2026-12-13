@@ -1,12 +1,31 @@
 """Desktop fee ledger and basic setup/collection workflows."""
 from datetime import date
-from decimal import Decimal
-from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QPushButton,QTableWidget,QTableWidgetItem,QMessageBox,QInputDialog,QLabel)
+
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 from sqlalchemy import select
-from app.database import SessionLocal
-from app.models import Student
-from app.fee_models import AcademicYear,FeePlan,FeeComponent,StudentFeeAssignment,MonthlyFeeCharge
+from sqlalchemy.exc import SQLAlchemyError
+
 from app import fee_service as fee
+from app.database import SessionLocal
+from app.fee_models import (
+    AcademicYear,
+    FeePlan,
+    MonthlyFeeCharge,
+    StudentFeeAssignment,
+)
+from app.models import Student
+
 
 class FeeWindow(QMainWindow):
     def __init__(self,parent=None):
@@ -21,7 +40,7 @@ class FeeWindow(QMainWindow):
         self.refresh()
     def run_action(self,fn):
         try: fn(); self.refresh()
-        except Exception as exc: QMessageBox.warning(self,"Fee operation failed",str(exc))
+        except (fee.FeeError, ValueError, SQLAlchemyError) as exc: QMessageBox.warning(self,"Fee operation failed",str(exc))
     def refresh(self):
         data=fee.monthly_ledger(); totals=data["totals"]
         self.summary.setText(f"Total due {totals['amount_due']}  |  Discounts {totals['discounts']}  |  Paid {totals['paid']}  |  Balance {totals['balance']}  |  Unallocated credit {totals['unapplied_credit']}  |  Students {totals['student_count']}")
@@ -85,21 +104,27 @@ class FeeWindow(QMainWindow):
         self.run_action(lambda:QMessageBox.information(self,"Generated",f"Created {fee.generate_monthly_charges(int(selected.split(':')[0]),year)} charges."))
     def selected_ledger_row(self):
         idx=self.table.currentRow()
-        if idx<0: raise ValueError("Select a fee charge first.")
+        if idx<0:
+            QMessageBox.information(self,"Select charge","Choose a fee charge first.")
+            return None
         row=self.rows[idx]
         with SessionLocal() as db:
             charge=db.get(MonthlyFeeCharge,row["charge_id"])
             if not charge: raise ValueError("Charge not found.")
             return row,charge.id,charge.student_fee_assignment_id
     def receive_payment(self):
-        row,charge_id,_=self.selected_ledger_row()
+        selected=self.selected_ledger_row()
+        if selected is None:return
+        row,charge_id,_=selected
         amount,ok=QInputDialog.getText(self,"Receive payment",f"Amount (remaining {row['balance']})")
         if not ok:return
         method,ok=QInputDialog.getItem(self,"Payment method","Method",["CASH","BANK","MOBILE","OTHER"],0,False)
         if not ok:return
         self.run_action(lambda:QMessageBox.information(self,"Receipt",fee.record_payment(row["student_id"],amount,{charge_id:amount},method)[1]))
     def discount(self):
-        row,charge_id,assignment_id=self.selected_ledger_row()
+        selected=self.selected_ledger_row()
+        if selected is None:return
+        _row,charge_id,assignment_id=selected
         amount,ok=QInputDialog.getText(self,"Discount","Amount")
         if not ok:return
         reason,ok=QInputDialog.getText(self,"Discount","Reason")

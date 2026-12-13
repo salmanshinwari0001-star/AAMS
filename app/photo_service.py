@@ -2,8 +2,10 @@
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
+
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import select
+
 from app.database import DATA_DIR, SessionLocal
 from app.models import Student, StudentPhoto
 

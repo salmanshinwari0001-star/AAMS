@@ -1,11 +1,22 @@
 """Fee assignment, monthly billing, payment, adjustment and balance operations."""
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from sqlalchemy import select, func
+
+from sqlalchemy import func, select
+
 from app.database import SessionLocal
-from app.models import Student, AuditLog
-from app.fee_models import (AcademicYear, FeePlan, FeeComponent, StudentFeeAssignment,
-    MonthlyFeeCharge, Payment, PaymentAllocation, FeeAdjustment)
+from app.fee_models import (
+    AcademicYear,
+    FeeAdjustment,
+    FeeComponent,
+    FeePlan,
+    MonthlyFeeCharge,
+    Payment,
+    PaymentAllocation,
+    StudentFeeAssignment,
+)
+from app.models import AuditLog, Student
+
 
 class FeeError(ValueError): pass
 
@@ -86,14 +97,14 @@ def _charge_balance(db,charge_id):
     if not charge: raise FeeError(f"Charge {charge_id} not found.")
     adjusted=db.scalar(select(func.coalesce(func.sum(FeeAdjustment.amount),0)).where(FeeAdjustment.monthly_fee_charge_id==charge_id)) or 0
     paid=db.scalar(select(func.coalesce(func.sum(PaymentAllocation.allocated_amount),0)).join(Payment,Payment.id==PaymentAllocation.payment_id).where(PaymentAllocation.monthly_fee_charge_id==charge_id,Payment.is_void.is_(False))) or 0
-    return charge, max(Decimal("0"),Decimal(charge.amount_due)-Decimal(adjusted)-Decimal(paid))
+    return charge, max(Decimal(0),Decimal(charge.amount_due)-Decimal(adjusted)-Decimal(paid))
 
 def record_payment(student_id,amount,allocations,payment_method="CASH",reference_no=None,received_by=None,notes=None):
     amount=money(amount,allow_zero=False); method=payment_method.upper()
     if method not in {"CASH","BANK","MOBILE","OTHER"}: raise FeeError("Invalid payment method.")
     if not allocations: raise FeeError("Allocate payment to at least one charge.")
     normalized={int(cid):money(v,allow_zero=False) for cid,v in allocations.items()}
-    if sum(normalized.values(),Decimal("0"))>amount: raise FeeError("Allocations exceed received amount.")
+    if sum(normalized.values(),Decimal(0))>amount: raise FeeError("Allocations exceed received amount.")
     receipt="AMS-"+datetime.now().strftime("%Y%m%d%H%M%S%f")
     with SessionLocal.begin() as db:
         student=db.get(Student,student_id)
@@ -137,12 +148,12 @@ def student_balance_summary(student_id,year_id=None,month=None):
         stmt=select(MonthlyFeeCharge).join(StudentFeeAssignment,StudentFeeAssignment.id==MonthlyFeeCharge.student_fee_assignment_id).where(StudentFeeAssignment.student_id==student_id)
         if year_id: stmt=stmt.where(MonthlyFeeCharge.academic_year_id==year_id)
         if month: stmt=stmt.where(MonthlyFeeCharge.billing_month==month)
-        charges=db.scalars(stmt).all(); total=Decimal("0"); discount=Decimal("0"); paid=Decimal("0")
+        charges=db.scalars(stmt).all(); total=Decimal(0); discount=Decimal(0); paid=Decimal(0)
         for charge in charges:
             total+=Decimal(charge.amount_due)
             discount+=Decimal(db.scalar(select(func.coalesce(func.sum(FeeAdjustment.amount),0)).where(FeeAdjustment.monthly_fee_charge_id==charge.id)) or 0)
             paid+=Decimal(db.scalar(select(func.coalesce(func.sum(PaymentAllocation.allocated_amount),0)).join(Payment).where(PaymentAllocation.monthly_fee_charge_id==charge.id,Payment.is_void.is_(False))) or 0)
-        net=max(Decimal("0"),total-discount)
+        net=max(Decimal(0),total-discount)
         return {"charges":total,"discounts":discount,"net_due":net,"paid":paid,"balance":net-paid}
 
 def void_payment(payment_id,actor=""):
@@ -157,10 +168,10 @@ def student_unapplied_credit(student_id):
     """Return receipt value not yet allocated; it is a credit, not a settled fee."""
     with SessionLocal() as db:
         payments=db.scalars(select(Payment).where(Payment.student_id==student_id,Payment.is_void.is_(False))).all()
-        credit=Decimal("0")
+        credit=Decimal(0)
         for payment in payments:
             allocated=Decimal(db.scalar(select(func.coalesce(func.sum(PaymentAllocation.allocated_amount),0)).where(PaymentAllocation.payment_id==payment.id)) or 0)
-            credit+=max(Decimal("0"),Decimal(payment.amount_received)-allocated)
+            credit+=max(Decimal(0),Decimal(payment.amount_received)-allocated)
         return credit
 
 def monthly_ledger(academic_year_id=None,billing_month=None,status_filter=None):
@@ -179,6 +190,6 @@ def monthly_ledger(academic_year_id=None,billing_month=None,status_filter=None):
             rows.append({"charge_id":charge.id,"assignment_id":assignment.id,"student_id":student.student_id,"student_code":student.student_code,"name":" ".join(x for x in (student.first_name,student.last_name) if x),"father_name":student.father_name,"year":charge.billing_year,"month":charge.billing_month,"due_date":charge.due_date,"amount_due":Decimal(charge.amount_due),"discount":discount,"paid":paid,"balance":balance,"status":status})
             for key,value in (("amount_due",Decimal(charge.amount_due)),("discounts",discount),("paid",paid),("balance",balance)): totals[key]+=value
         student_ids={r["student_id"] for r in rows}
-        totals["unapplied_credit"]=sum((student_unapplied_credit(sid) for sid in student_ids),Decimal("0"))
+        totals["unapplied_credit"]=sum((student_unapplied_credit(sid) for sid in student_ids),Decimal(0))
         totals["net_due"]=totals["amount_due"]-totals["discounts"]; totals["student_count"]=len(student_ids)
         return {"rows":rows,"totals":totals}

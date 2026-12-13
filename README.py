@@ -48,6 +48,20 @@ The executable is written to `dist\\AMS\\AMS.exe`. The build must run on
 Windows to collect matching Qt DLLs/plugins; this repository cannot certify a
 Windows binary until that native smoke test is completed.
 
+SCHEMA AND SECURITY CHECKS
+--------------------------
+Student names, guardians, programs, fee plans, charges, receipts, allocations and
+adjustments are separate entities; the Student↔Guardian and Payment↔Charge
+many-to-many links use junction/bridge tables. A small, deliberate query-oriented
+denormalization keeps academic_year_id on assignments/charges as requested; DB
+triggers ensure it matches the referenced plan/assignment, so it cannot silently
+drift. SQLite foreign keys, one-primary-guardian/current-photo indexes, charge
+uniqueness and financial immutability/balance triggers are enabled at startup.
+Input lengths/email/dates/money and photo pixel/file limits are validated.
+There is no authentication/role layer, encrypted database, or encrypted backup.
+Use only trusted Windows accounts, device encryption and access-controlled backup
+locations; this code is not a substitute for a security review before production.
+
 TEST
 ----
     python -m pip install pytest
@@ -58,10 +72,15 @@ LIMITATIONS / NOT YET COMPLETE
 The service and desktop coverage is still a first usable release, not a
 production or institution-approved final system. Fee month names and the
 calendar mapping are currently Gregorian month numbers (1–12); the institution
-must configure/approve its ten-month calendar. Multi-component monthly
-overrides are rejected to prevent applying a single override to every component.
-Adjustments require a specific charge and approver name; user accounts and role
-permissions are not implemented. Unallocated payment credits/refunds, fee
+must configure/approve its ten-month calendar. The year is intentionally
+stored on assignments/charges for the requested query path and database triggers
+reject a year that does not match its plan/assignment. Multi-component monthly
+overrides are rejected to avoid applying one override to every component.
+Adjustments require a charge and approver name, but there is no account/role
+system to authenticate that approver. Student/payment data and ZIP backups are
+not encrypted; protect the Windows account/device with strong access controls
+and BitLocker, and store backups only in approved secure locations. Unallocated
+payment credits/refunds, fee
 reports/export, receipt printing, schema migrations for existing databases,
 full backup rollback hardening, voice recognition, local AI model integration,
 AI human-review workflow, and an actual Windows EXE build/test remain future work (the build script is provided).

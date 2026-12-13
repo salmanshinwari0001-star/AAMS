@@ -1,7 +1,15 @@
 import pytest
+
+from app.student_relations import (
+    StudentRelationError,
+    create_guardian,
+    create_program,
+    enroll_student,
+    link_guardian,
+    list_student_relationships,
+)
 from app.student_service import save_student
-from app.student_relations import (create_guardian,link_guardian,create_program,enroll_student,
-    list_student_relationships,StudentRelationError)
+
 
 def test_guardian_many_to_many_and_enrollment():
     sid,_=save_student({"first_name":"Farid","father_name":"Khan","admission_date":"2026-12-13"})

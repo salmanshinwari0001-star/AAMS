@@ -1,9 +1,12 @@
 """Guardian and course enrollment workflows for the Student module."""
 from datetime import date, datetime
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+
 from app.database import SessionLocal
-from app.models import Student, Guardian, StudentGuardian, Program, Enrollment, AuditLog
+from app.models import AuditLog, Enrollment, Guardian, Program, Student, StudentGuardian
+
 
 class StudentRelationError(ValueError): pass
 

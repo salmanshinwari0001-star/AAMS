@@ -1,9 +1,26 @@
 """Student guardian and course enrollment dialog."""
-from PySide6.QtWidgets import QDialog,QVBoxLayout,QPushButton,QInputDialog,QMessageBox,QLabel
-from app.database import SessionLocal
-from app.models import Student,Program
+from PySide6.QtWidgets import (
+    QDialog,
+    QInputDialog,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+)
 from sqlalchemy import select
-from app.student_relations import create_guardian,link_guardian,create_program,enroll_student,list_student_relationships
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.database import SessionLocal
+from app.models import Program, Student
+from app.student_relations import (
+    StudentRelationError,
+    create_guardian,
+    create_program,
+    enroll_student,
+    link_guardian,
+    list_student_relationships,
+)
+
 
 class RelationsWindow(QDialog):
     def __init__(self,parent=None):
@@ -27,13 +44,13 @@ class RelationsWindow(QDialog):
         if not ok:return
         primary=QMessageBox.question(self,"Primary guardian?","Set as primary guardian?")==QMessageBox.Yes
         try: gid=create_guardian(name,phone); link_guardian(self.student_id,gid,relation,primary); QMessageBox.information(self,"Saved","Guardian linked.")
-        except Exception as e: QMessageBox.warning(self,"Could not save",str(e))
+        except (StudentRelationError, SQLAlchemyError, ValueError) as e: QMessageBox.warning(self,"Could not save",str(e))
     def add_program(self):
         name,ok=QInputDialog.getText(self,"Program","Program name")
         if not ok:return
         plan,_=QInputDialog.getText(self,"Program","Plan/level (optional)")
         try: create_program(name,plan); QMessageBox.information(self,"Saved","Program created.")
-        except Exception as e: QMessageBox.warning(self,"Could not save",str(e))
+        except (StudentRelationError, SQLAlchemyError, ValueError) as e: QMessageBox.warning(self,"Could not save",str(e))
     def enroll(self):
         if not self.student_id:return QMessageBox.information(self,"Choose student","Select the student first.")
         with SessionLocal() as db: programs=db.scalars(select(Program).where(Program.is_active==1)).all()
@@ -44,7 +61,7 @@ class RelationsWindow(QDialog):
         end,ok=QInputDialog.getText(self,"Enrollment","End date YYYY-MM-DD (optional)")
         if not ok:return
         try: enroll_student(self.student_id,int(item.split(":")[0]),start,end or None); QMessageBox.information(self,"Saved","Student enrolled.")
-        except Exception as e: QMessageBox.warning(self,"Could not save",str(e))
+        except (StudentRelationError, SQLAlchemyError, ValueError) as e: QMessageBox.warning(self,"Could not save",str(e))
     def view(self):
         if not self.student_id:return QMessageBox.information(self,"Choose student","Select the student first.")
         data=list_student_relationships(self.student_id)

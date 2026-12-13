@@ -1,11 +1,13 @@
 """Basic Windows-only import, SQLite schema and hidden-GUI smoke test."""
 import sys
 
+
 def main():
     if sys.platform != "win32":
         raise SystemExit("Run this smoke test on Windows 10/11 in the target Python environment.")
     from PySide6.QtWidgets import QApplication
-    from app.database import initialize_database, engine
+
+    from app.database import engine, initialize_database
     from app.ui.main_window import MainWindow
     initialize_database()
     with engine.connect() as connection:

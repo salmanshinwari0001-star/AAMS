@@ -1,12 +1,16 @@
 """Consistent local SQLite plus student media backup/restore helpers."""
-from pathlib import Path, PurePosixPath
 import os
 import shutil
 import sqlite3
 import zipfile
+from pathlib import Path, PurePosixPath
+
 from app.database import DATA_DIR, DB_PATH, engine
 
+
 class BackupError(ValueError): pass
+MAX_BACKUP_UNPACKED_BYTES = 10 * 1024 * 1024 * 1024
+MAX_BACKUP_MEMBERS = 100_000
 
 def create_backup(destination):
     destination=Path(destination).resolve(); destination.parent.mkdir(parents=True,exist_ok=True)
@@ -34,7 +38,10 @@ def restore_backup(archive_path):
     stage.mkdir()
     try:
         with zipfile.ZipFile(archive_path) as archive:
-            for info in archive.infolist():
+            infos=archive.infolist()
+            if len(infos)>MAX_BACKUP_MEMBERS or sum(item.file_size for item in infos)>MAX_BACKUP_UNPACKED_BYTES:
+                raise BackupError("Backup archive exceeds the safe size/member limit.")
+            for info in infos:
                 name=info.filename
                 member=PurePosixPath(name)
                 if name.startswith(("/", "\\")) or "\\" in name or ".." in member.parts or (member.parts and ":" in member.parts[0]):

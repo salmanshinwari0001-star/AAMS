@@ -1,7 +1,8 @@
 from PIL import Image
-from app import photo_service
-from app import student_service
+
+from app import photo_service, student_service
 from app.models import StudentPhoto
+
 
 def test_photo_is_normalized_and_only_current(tmp_path, monkeypatch):
     student_id,_=student_service.save_student({"first_name":"Nadia","father_name":"Karim","admission_date":"2026-12-13"})

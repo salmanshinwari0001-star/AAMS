@@ -1,11 +1,13 @@
 import pytest
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy import text
 from PIL import Image
-from app.student_service import save_student, ValidationError
-from app.photo_service import set_current_photo, PhotoError
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
 from app import photo_service, student_relations
 from app.models import StudentGuardian
+from app.photo_service import PhotoError, set_current_photo
+from app.student_service import ValidationError, save_student
+
 
 def test_email_length_and_dob_validation():
     base={"first_name":" A ","father_name":"B","admission_date":"2026-12-13"}

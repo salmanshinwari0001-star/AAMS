@@ -1,7 +1,19 @@
 """Normalized SQLAlchemy models for the initial student module."""
-from sqlalchemy import (CheckConstraint, ForeignKey, Index, Integer, Float, String, Text, text)
-from sqlalchemy.orm import Mapped, mapped_column, relationship as orm_relationship
+from sqlalchemy import (
+    CheckConstraint,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import relationship as orm_relationship
+
 from app.database import Base
+
 
 class Student(Base):
     __tablename__ = "students"
@@ -47,7 +59,7 @@ class Guardian(Base):
 
 class StudentGuardian(Base):
     __tablename__ = "student_guardians"
-    __table_args__ = (CheckConstraint("is_primary IN (0,1)", name="ck_guardian_primary"), Index("uq_one_primary_guardian", "student_id", unique=True, sqlite_where=text("is_primary = 1")))
+    __table_args__ = (CheckConstraint("is_primary IN (0,1)", name="ck_guardian_primary"), Index("uq_one_primary_guardian", "student_id", unique=True, sqlite_where=text("is_primary = 1")), Index("ix_guardian_links_guardian", "guardian_id"))
     student_id: Mapped[int] = mapped_column(ForeignKey("students.student_id"), primary_key=True)
     guardian_id: Mapped[int] = mapped_column(ForeignKey("guardians.guardian_id"), primary_key=True)
     relationship: Mapped[str | None] = mapped_column(String)
@@ -58,7 +70,7 @@ class StudentGuardian(Base):
 
 class StudentPhoto(Base):
     __tablename__ = "student_photos"
-    __table_args__ = (CheckConstraint("is_current IN (0,1)", name="ck_photo_current"), Index("uq_one_current_photo", "student_id", unique=True, sqlite_where=text("is_current = 1")))
+    __table_args__ = (CheckConstraint("is_current IN (0,1)", name="ck_photo_current"), Index("uq_one_current_photo", "student_id", unique=True, sqlite_where=text("is_current = 1")), Index("ix_photos_student", "student_id"))
     photo_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.student_id"), nullable=False)
     photo_path: Mapped[str] = mapped_column(Text, nullable=False)
@@ -80,7 +92,7 @@ class Program(Base):
 
 class Enrollment(Base):
     __tablename__ = "student_enrollments"
-    __table_args__ = (CheckConstraint("enrollment_status IN ('Active','Completed','Withdrawn')", name="ck_enrollment_status"), CheckConstraint("end_date IS NULL OR end_date >= start_date", name="ck_enrollment_dates"))
+    __table_args__ = (CheckConstraint("enrollment_status IN ('Active','Completed','Withdrawn')", name="ck_enrollment_status"), CheckConstraint("end_date IS NULL OR end_date >= start_date", name="ck_enrollment_dates"), Index("ix_enrollments_student", "student_id"), Index("ix_enrollments_program", "program_id"))
     enrollment_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.student_id"), nullable=False)
     program_id: Mapped[int] = mapped_column(ForeignKey("programs.program_id"), nullable=False)
@@ -115,6 +127,7 @@ class AIExtraction(Base):
 
 class AuditLog(Base):
     __tablename__ = "student_audit_logs"
+    __table_args__ = (Index("ix_audit_student_date", "student_id", "action_date"),)
     log_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     student_id: Mapped[int | None] = mapped_column(ForeignKey("students.student_id"))
     action: Mapped[str] = mapped_column(String, nullable=False)

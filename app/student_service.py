@@ -1,10 +1,13 @@
 """Transactional student operations."""
 from datetime import date, datetime
+
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
+
 from app.database import SessionLocal
-from app.models import Student, AuditLog
+from app.models import AuditLog, Student
 from app.validation.student_schema import StudentInput
+
 
 class ValidationError(ValueError):
     pass
@@ -24,7 +27,7 @@ def _clean(values):
         data = validated.model_dump(mode="json", exclude_unset=True)
         return {k: (v or None if isinstance(v, str) else v) for k, v in data.items() if k in FIELDS}
     except Exception as exc:
-        errors = getattr(exc, "errors", lambda: [])()
+        errors = getattr(exc, "errors", list)()
         message = errors[0]["msg"] if errors else str(exc)
         raise ValidationError(message) from exc
 def save_student(values, student_id=None):

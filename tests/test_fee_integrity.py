@@ -1,8 +1,11 @@
 from datetime import date
 from decimal import Decimal
+
 import pytest
+
 from app import fee_service as fees
 from app.student_service import save_student
+
 
 def test_unallocated_payment_credit_is_visible_and_void_reverses():
     sid,_=save_student({"first_name":"Credit","father_name":"Test","admission_date":"2026-12-13"})
@@ -13,13 +16,13 @@ def test_unallocated_payment_credit_is_visible_and_void_reverses():
     fees.generate_monthly_charges(assignment,2026)
     from app.fee_models import MonthlyFeeCharge
     with fees.SessionLocal() as db: charge=db.query(MonthlyFeeCharge).filter_by(student_fee_assignment_id=assignment).one()
-    first,_=fees.record_payment(sid,500,{charge.id:500})
+    _first,_=fees.record_payment(sid,500,{charge.id:500})
     second,_=fees.record_payment(sid,600,{charge.id:500})
     assert fees.charge_status(charge.id)["status"]=="Paid"
     assert fees.student_unapplied_credit(sid)==Decimal("100.00")
     fees.void_payment(second,"test")
     assert fees.charge_status(charge.id)["balance"]==Decimal("500.00")
-    assert fees.student_unapplied_credit(sid)==Decimal("0")
+    assert fees.student_unapplied_credit(sid)==Decimal(0)
     with pytest.raises(fees.FeeError): fees.money("0.001")
     with pytest.raises(fees.FeeError): fees.money("99999999999")
 

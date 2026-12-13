@@ -1,0 +1,33 @@
+"""Local SQLite storage and schema for the Student Management module."""
+from __future__ import annotations
+import os
+from pathlib import Path
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.environ.get("AMS_DATA_DIR", ROOT / "data"))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / "ams.db"
+engine = create_engine(f"sqlite:///{DB_PATH}", future=True)
+
+@event.listens_for(engine, "connect")
+def _foreign_keys_on(dbapi_connection, _record):
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+class Base(DeclarativeBase):
+    pass
+
+SessionLocal = sessionmaker(bind=engine, expire_on_commit=False, future=True)
+
+def initialize_database() -> None:
+    from app.models import (Student, Guardian, StudentGuardian, StudentPhoto,
+        Program, Enrollment, VoiceSession, AIExtraction, AuditLog)  # noqa: F401
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_one_primary_guardian ON student_guardians(student_id) WHERE is_primary = 1"))
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_one_current_photo ON student_photos(student_id) WHERE is_current = 1"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_students_name ON students(first_name, father_name)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_students_phone ON students(phone)"))

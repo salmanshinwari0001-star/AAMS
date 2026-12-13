@@ -1,0 +1,36 @@
+from datetime import date
+from decimal import Decimal
+import pytest
+from app import fee_service as fees
+from app.student_service import save_student
+
+def test_unallocated_payment_credit_is_visible_and_void_reverses():
+    sid,_=save_student({"first_name":"Credit","father_name":"Test","admission_date":"2026-12-13"})
+    year=fees.create_academic_year("Credit-Year",date(2026,1,1),date(2027,1,1))
+    plan=fees.create_fee_plan(year,"Plan")
+    fees.add_fee_component(plan,"Tuition",1000)
+    assignment=fees.assign_plan(sid,plan,1,1)
+    fees.generate_monthly_charges(assignment,2026)
+    from app.fee_models import MonthlyFeeCharge
+    with fees.SessionLocal() as db: charge=db.query(MonthlyFeeCharge).filter_by(student_fee_assignment_id=assignment).one()
+    first,_=fees.record_payment(sid,500,{charge.id:500})
+    second,_=fees.record_payment(sid,600,{charge.id:500})
+    assert fees.charge_status(charge.id)["status"]=="Paid"
+    assert fees.student_unapplied_credit(sid)==Decimal("100.00")
+    fees.void_payment(second,"test")
+    assert fees.charge_status(charge.id)["balance"]==Decimal("500.00")
+    assert fees.student_unapplied_credit(sid)==Decimal("0")
+    with pytest.raises(fees.FeeError): fees.money("0.001")
+    with pytest.raises(fees.FeeError): fees.money("99999999999")
+
+def test_fully_waived_charge_is_not_reported_as_nonpayer():
+    sid,_=save_student({"first_name":"Waived","father_name":"Test","admission_date":"2026-12-13"})
+    year=fees.create_academic_year("Waived-Year",date(2026,1,1),date(2027,1,1))
+    plan=fees.create_fee_plan(year,"Plan")
+    fees.add_fee_component(plan,"Tuition",100)
+    assignment=fees.assign_plan(sid,plan,1,1); fees.generate_monthly_charges(assignment,2026)
+    from app.fee_models import MonthlyFeeCharge
+    with fees.SessionLocal() as db: charge=db.query(MonthlyFeeCharge).filter_by(student_fee_assignment_id=assignment).one()
+    fees.add_adjustment(assignment,100,"approved waiver","WAIVER",charge.id,"manager")
+    assert fees.charge_status(charge.id)["status"]=="Waived"
+    assert fees.monthly_ledger(year,1)["rows"][0]["status"]=="Waived"

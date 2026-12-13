@@ -1,0 +1,70 @@
+"""\
+ADEEB MANAGEMENT SYSTEM (AMS)
+============================
+
+Offline-first Windows student and fee management application. Target: Python
+3.10.9. Core storage is SQLite; ORM is SQLAlchemy 2.x; GUI is PySide6.
+
+INSTALL AND RUN
+---------------
+    python -m venv .venv
+    .venv\\Scripts\\activate
+    python requirements.py
+    python main.py
+
+On Windows the database defaults to `%LOCALAPPDATA%\\AdeebManagementSystem\\ams.db`,
+so the app does not need write access to Program Files. On other platforms it
+uses the project `data` folder by default. Set `AMS_DATA_DIR` to choose another
+local folder. Photos are stored under `photos/students`. Keep the database and files
+in the same backup/restore set. Never commit live student or payment records.
+
+STUDENT MANAGEMENT AVAILABLE
+----------------------------
+* Student add, edit, search, soft-deactivate; generated ADE-YYYY-NNNN codes.
+* Pydantic validation, audit log, photo choose/preview/local processing.
+* Guardian records and student/guardian links, one primary guardian per student.
+* Programs/plans and student enrollments with date/status validation.
+* Local data backup/restore helper includes the SQLite DB, photos and audio.
+
+FEE MANAGEMENT AVAILABLE
+------------------------
+* Academic years, fee plans and monthly/one-time fee components.
+* Student fee-plan assignment, idempotent monthly charge generation, optional
+  single-monthly-component override, payment allocation, receipt number, partial
+  payments, approved charge-specific discount/waiver/correction, voided payment,
+  calculated fee status and monthly ledger summaries.
+* Fee window is opened from the Student register. Status is calculated from
+  charges, discounts and non-void allocations rather than stored as mutable data.
+* Fees use Decimal/Numeric storage. An unallocated part of a received payment is
+  retained as a payment record but a credit/refund policy is not yet implemented.
+
+WINDOWS BUILD AND SMOKE TEST
+----------------------------
+On Windows 10/11, in the activated Python 3.10 venv:
+    python requirements.py --build
+    python windows_smoke_test.py
+    python build_windows.py
+The executable is written to `dist\\AMS\\AMS.exe`. The build must run on
+Windows to collect matching Qt DLLs/plugins; this repository cannot certify a
+Windows binary until that native smoke test is completed.
+
+TEST
+----
+    python -m pip install pytest
+    python -m pytest -q
+
+LIMITATIONS / NOT YET COMPLETE
+------------------------------
+The service and desktop coverage is still a first usable release, not a
+production or institution-approved final system. Fee month names and the
+calendar mapping are currently Gregorian month numbers (1–12); the institution
+must configure/approve its ten-month calendar. Multi-component monthly
+overrides are rejected to prevent applying a single override to every component.
+Adjustments require a specific charge and approver name; user accounts and role
+permissions are not implemented. Unallocated payment credits/refunds, fee
+reports/export, receipt printing, schema migrations for existing databases,
+full backup rollback hardening, voice recognition, local AI model integration,
+AI human-review workflow, and an actual Windows EXE build/test remain future work (the build script is provided).
+Pashto speech accuracy requires offline model selection and real-user tests.
+Validate backups on a separate copy before relying on them for production data.
+"""

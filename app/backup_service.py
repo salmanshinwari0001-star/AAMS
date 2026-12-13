@@ -4,7 +4,7 @@ import os
 import shutil
 import sqlite3
 import zipfile
-from app.database import DATA_DIR, DB_PATH
+from app.database import DATA_DIR, DB_PATH, engine
 
 class BackupError(ValueError): pass
 
@@ -37,7 +37,7 @@ def restore_backup(archive_path):
             for info in archive.infolist():
                 name=info.filename
                 member=PurePosixPath(name)
-                if name.startswith(("/", "\\")) or "\\" in name or ".." in member.parts:
+                if name.startswith(("/", "\\")) or "\\" in name or ".." in member.parts or (member.parts and ":" in member.parts[0]):
                     raise BackupError("Unsafe path in backup archive.")
             archive.extractall(stage)
         db_file=stage/"data"/"ams.db"
@@ -47,16 +47,17 @@ def restore_backup(archive_path):
             if not result or result[0]!="ok": raise BackupError("Backup database failed integrity check.")
         replacement=DATA_DIR/".ams-restore.tmp"
         shutil.copy2(db_file,replacement)
+        # On Windows, an open SQLite handle prevents replacing the database file.
+        engine.dispose()
         os.replace(replacement,DB_PATH)
         for subdir in ("photos","audio"):
             new=stage/subdir
-            if new.exists():
-                target=DATA_DIR/subdir
-                old=DATA_DIR/(f".{subdir}-pre-restore")
-                if old.exists(): shutil.rmtree(old)
-                if target.exists(): os.replace(target,old)
-                os.replace(new,target)
-                if old.exists(): shutil.rmtree(old)
+            target=DATA_DIR/subdir
+            old=DATA_DIR/(f".{subdir}-pre-restore")
+            if old.exists(): shutil.rmtree(old)
+            if target.exists(): os.replace(target,old)
+            if new.exists(): os.replace(new,target)
+            if old.exists(): shutil.rmtree(old)
         return DB_PATH
     except (zipfile.BadZipFile,OSError,sqlite3.Error) as exc:
         raise BackupError(f"Could not restore backup: {exc}") from exc

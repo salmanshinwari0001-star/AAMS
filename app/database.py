@@ -3,13 +3,19 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import URL
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = Path(os.environ.get("AMS_DATA_DIR", ROOT / "data"))
+if os.environ.get("AMS_DATA_DIR"):
+    DATA_DIR = Path(os.environ["AMS_DATA_DIR"]).expanduser()
+elif os.name == "nt":
+    DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "AdeebManagementSystem"
+else:
+    DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "ams.db"
-engine = create_engine(f"sqlite:///{DB_PATH}", future=True)
+engine = create_engine(URL.create("sqlite", database=str(DB_PATH)), future=True)
 
 @event.listens_for(engine, "connect")
 def _foreign_keys_on(dbapi_connection, _record):

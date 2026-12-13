@@ -12,9 +12,10 @@ INSTALL AND RUN
     python requirements.py
     python main.py
 
-The application stores its database under data/ams.db by default. Set
-AMS_DATA_DIR to use a different local data folder. Student photos are normalized
-and stored under data/photos/students. Keep the database and associated files
+On Windows the database defaults to `%LOCALAPPDATA%\\AdeebManagementSystem\\ams.db`,
+so the app does not need write access to Program Files. On other platforms it
+uses the project `data` folder by default. Set `AMS_DATA_DIR` to choose another
+local folder. Photos are stored under `photos/students`. Keep the database and files
 in the same backup/restore set. Never commit live student or payment records.
 
 STUDENT MANAGEMENT AVAILABLE
@@ -37,6 +38,16 @@ FEE MANAGEMENT AVAILABLE
 * Fees use Decimal/Numeric storage. An unallocated part of a received payment is
   retained as a payment record but a credit/refund policy is not yet implemented.
 
+WINDOWS BUILD AND SMOKE TEST
+----------------------------
+On Windows 10/11, in the activated Python 3.10 venv:
+    python requirements.py --build
+    python windows_smoke_test.py
+    python build_windows.py
+The executable is written to `dist\\AMS\\AMS.exe`. The build must run on
+Windows to collect matching Qt DLLs/plugins; this repository cannot certify a
+Windows binary until that native smoke test is completed.
+
 TEST
 ----
     python -m pip install pytest
@@ -53,7 +64,7 @@ Adjustments require a specific charge and approver name; user accounts and role
 permissions are not implemented. Unallocated payment credits/refunds, fee
 reports/export, receipt printing, schema migrations for existing databases,
 full backup rollback hardening, voice recognition, local AI model integration,
-AI human-review workflow, and Windows EXE packaging remain future work.
+AI human-review workflow, and an actual Windows EXE build/test remain future work (the build script is provided).
 Pashto speech accuracy requires offline model selection and real-user tests.
 Validate backups on a separate copy before relying on them for production data.
 """

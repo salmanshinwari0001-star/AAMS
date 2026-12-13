@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import course_service
 from app.database import SessionLocal
 from app.models import Program, Student
 from app.student_relations import (
@@ -27,7 +28,7 @@ class RelationsWindow(QDialog):
         super().__init__(parent); self.setWindowTitle("Guardians and courses"); self.resize(480,300)
         layout=QVBoxLayout(self); self.student_label=QLabel("Select a student to manage relationships")
         layout.addWidget(self.student_label)
-        for title,fn in [("Select student",self.choose_student),("Add and link guardian",self.add_guardian),("Create program",self.add_program),("Enroll selected student",self.enroll),("View relationships",self.view)]:
+        for title,fn in [("Select student",self.choose_student),("Add and link guardian",self.add_guardian),("Create program",self.add_program),("Enroll in Offering",self.enroll_in_offering),("Legacy enroll by Program",self.enroll),("View relationships",self.view)]:
             b=QPushButton(title); b.clicked.connect(fn); layout.addWidget(b)
         self.student_id=None
     def choose_student(self):
@@ -62,6 +63,22 @@ class RelationsWindow(QDialog):
         if not ok:return
         try: enroll_student(self.student_id,int(item.split(":")[0]),start,end or None); QMessageBox.information(self,"Saved","Student enrolled.")
         except (StudentRelationError, SQLAlchemyError, ValueError) as e: QMessageBox.warning(self,"Could not save",str(e))
+    def enroll_in_offering(self):
+        if not self.student_id:
+            return QMessageBox.information(self,"Choose student","Select the student first.")
+        try:
+            offerings=course_service.list_offerings()
+            values=[f"{o.class_id}: {o.class_code} — {o.section_name or o.batch_name or ''}" for o in offerings]
+            if not values:
+                return QMessageBox.information(self,"No Offerings","Create an active Offering and set its fee plan first.")
+            item,ok=QInputDialog.getItem(self,"Enrollment","Choose active Offering",values,0,False)
+            if not ok or not item:return
+            start,ok=QInputDialog.getText(self,"Enrollment","Start date YYYY-MM-DD")
+            if not ok:return
+            enrollment_id=course_service.enroll_student_in_offering(self.student_id,int(item.split(":",1)[0]),start)
+            QMessageBox.information(self,"Enrollment saved",f"Enrollment {enrollment_id} saved. It is now available for teacher assignment; no teacher was assigned automatically.")
+        except (course_service.CourseManagementError, SQLAlchemyError, ValueError) as exc:
+            QMessageBox.warning(self,"Cannot enroll",str(exc))
     def view(self):
         if not self.student_id:return QMessageBox.information(self,"Choose student","Select the student first.")
         data=list_student_relationships(self.student_id)

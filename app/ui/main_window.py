@@ -44,6 +44,8 @@ from app.student_service import (
     search_students,
 )
 from app.ui.fee_window import FeeWindow
+from app.ui.finance_window import FinanceWindow
+from app.ui.program_course_window import ProgramCourseWindow
 from app.ui.relations_window import RelationsWindow
 
 
@@ -241,7 +243,9 @@ class MainWindow(QMainWindow):
         actions = [
             ("Add student", self.add_student), ("Edit selected", self.edit_student),
             ("Deactivate", self.deactivate), ("Guardians / courses", self.open_relations),
-            ("Fee management", self.open_fees), ("Backup / restore", self.backup_restore),
+            ("Fee management", self.open_fees), ("Programs / Courses", self.open_program_courses),
+            ("Center Financial Overview", self.open_finance),
+            ("Backup / restore", self.backup_restore),
         ]
         for label, handler in actions:
             button = QPushButton(label)
@@ -385,6 +389,14 @@ class MainWindow(QMainWindow):
     def open_fees(self):
         self.fee_window = FeeWindow(self)
         self.fee_window.show()
+
+    def open_finance(self):
+        self.finance_window = FinanceWindow(self)
+        self.finance_window.show()
+
+    def open_program_courses(self):
+        self.program_course_window = ProgramCourseWindow(self)
+        self.program_course_window.show()
 
 
 def run():

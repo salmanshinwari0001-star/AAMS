@@ -32,9 +32,27 @@ class AcademicYear(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
+class FeePlanFamily(Base):
+    __tablename__ = "fee_plan_families"
+    family_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    family_code: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    family_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
 class FeePlan(Base):
     __tablename__ = "fee_plans"
+    __table_args__ = (
+        CheckConstraint("version_no >= 1", name="ck_fee_plan_version_no"),
+        CheckConstraint("effective_to IS NULL OR effective_from IS NULL OR effective_to >= effective_from", name="ck_fee_plan_effective_dates"),
+        UniqueConstraint("family_id", "version_no", name="uq_fee_plan_family_version"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    family_id: Mapped[int | None] = mapped_column(ForeignKey("fee_plan_families.family_id", ondelete="RESTRICT"))
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    effective_from: Mapped[date | None] = mapped_column(Date)
+    effective_to: Mapped[date | None] = mapped_column(Date)
+    approved_by: Mapped[str | None] = mapped_column(String(100))
     academic_year_id: Mapped[int] = mapped_column(ForeignKey("academic_years.id"), nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     grade_or_program: Mapped[str | None] = mapped_column(String(80))
@@ -55,15 +73,18 @@ class FeeComponent(Base):
 
 class StudentFeeAssignment(Base):
     __tablename__ = "student_fee_assignments"
-    __table_args__ = (CheckConstraint("monthly_amount_override IS NULL OR (monthly_amount_override >= 0 AND monthly_amount_override <= 9999999999.99)", name="ck_assignment_override"), CheckConstraint("start_month BETWEEN 1 AND 12", name="ck_assignment_start_month"), CheckConstraint("end_month BETWEEN 1 AND 12", name="ck_assignment_end_month"), CheckConstraint("end_month >= start_month", name="ck_assignment_month_range"), Index("uq_active_fee_assignment", "student_id", "academic_year_id", unique=True, sqlite_where=text("is_active = 1")),)
+    __table_args__ = (CheckConstraint("monthly_amount_override IS NULL OR (monthly_amount_override >= 0 AND monthly_amount_override <= 9999999999.99)", name="ck_assignment_override"), CheckConstraint("start_month BETWEEN 1 AND 12", name="ck_assignment_start_month"), CheckConstraint("end_month BETWEEN 1 AND 12", name="ck_assignment_end_month"), CheckConstraint("end_month >= start_month", name="ck_assignment_month_range"), Index("uq_active_legacy_fee_assignment", "student_id", "academic_year_id", unique=True, sqlite_where=text("is_active = 1 AND enrollment_id IS NULL")), Index("uq_active_enrollment_fee_assignment", "enrollment_id", "academic_year_id", unique=True, sqlite_where=text("is_active = 1 AND enrollment_id IS NOT NULL")), Index("ix_fee_assignment_enrollment", "enrollment_id"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.student_id"), nullable=False)
+    enrollment_id: Mapped[int | None] = mapped_column(ForeignKey("student_enrollments.enrollment_id", ondelete="RESTRICT"))
     fee_plan_id: Mapped[int] = mapped_column(ForeignKey("fee_plans.id"), nullable=False)
     academic_year_id: Mapped[int] = mapped_column(ForeignKey("academic_years.id"), nullable=False)
     monthly_amount_override: Mapped[Decimal | None] = mapped_column(Numeric(12,2))
     start_month: Mapped[int] = mapped_column(Integer, nullable=False)
     end_month: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
     assigned_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    billing_start_date: Mapped[date | None] = mapped_column(Date)
+    billing_end_date: Mapped[date | None] = mapped_column(Date)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 class MonthlyFeeCharge(Base):

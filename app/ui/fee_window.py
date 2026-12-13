@@ -20,6 +20,7 @@ from app import fee_service as fee
 from app.database import SessionLocal
 from app.fee_models import (
     AcademicYear,
+    FeeComponent,
     FeePlan,
     MonthlyFeeCharge,
     StudentFeeAssignment,
@@ -32,7 +33,7 @@ class FeeWindow(QMainWindow):
         super().__init__(parent); self.setWindowTitle("AMS — Fee Management"); self.resize(1050,650)
         root=QWidget(); self.setCentralWidget(root); layout=QVBoxLayout(root)
         bar=QHBoxLayout()
-        actions=[("New academic year",self.new_year),("New fee plan",self.new_plan),("Add fee component",self.new_component),("Assign plan",self.assign_plan),("Generate monthly charges",self.generate),("Record payment",self.receive_payment),("Add discount",self.discount)]
+        actions=[("New academic year",self.new_year),("New fee plan",self.new_plan),("New fee version",self.new_version),("Add fee component",self.new_component),("Assign plan",self.assign_plan),("Generate monthly charges",self.generate),("Record payment",self.receive_payment),("Add discount",self.discount)]
         for title,fn in actions:
             button=QPushButton(title); button.clicked.connect(fn); bar.addWidget(button)
         layout.addLayout(bar); self.summary=QLabel(); layout.addWidget(self.summary)
@@ -69,6 +70,29 @@ class FeeWindow(QMainWindow):
         if not ok:return
         grade,_=QInputDialog.getText(self,"Fee plan","Grade/program (optional)")
         self.run_action(lambda:fee.create_fee_plan(int(selected.split(":")[0]),name,grade))
+    def new_version(self):
+        with SessionLocal() as db:
+            plans=db.scalars(select(FeePlan).where(FeePlan.is_active.is_(True)).order_by(FeePlan.name,FeePlan.version_no)).all()
+            labels=[f"{p.id}: {p.name} v{p.version_no} (AY {p.academic_year_id})" for p in plans]
+        selected=self.choose("Base fee version",labels)
+        if not selected:return
+        plan_id=int(selected.split(":")[0])
+        with SessionLocal() as db:
+            components=db.scalars(select(FeeComponent).where(FeeComponent.fee_plan_id==plan_id,FeeComponent.is_active.is_(True))).all()
+        changes={}
+        for component in components:
+            value,ok=QInputDialog.getText(self,"New fee version",f"{component.name} amount (current {component.amount})")
+            if not ok:return
+            changes[component.name]=value or str(component.amount)
+        effective,ok=QInputDialog.getText(self,"New fee version","Effective first day YYYY-MM-DD")
+        if not ok:return
+        approver,ok=QInputDialog.getText(self,"New fee version","Approved by")
+        if not ok:return
+        with SessionLocal() as db: years=db.scalars(select(AcademicYear).order_by(AcademicYear.start_date.desc())).all()
+        year=self.choose("Academic year",[f"{y.id}: {y.name}" for y in years])
+        if not year:return
+        year_id=int(year.split(":")[0])
+        self.run_action(lambda:fee.create_fee_plan_version(plan_id,effective,changes,approver,year_id))
     def new_component(self):
         with SessionLocal() as db: plans=db.scalars(select(FeePlan).where(FeePlan.is_active.is_(True))).all()
         selected=self.choose("Fee plan",[f"{p.id}: {p.name}" for p in plans])

@@ -83,6 +83,8 @@ class Program(Base):
     __tablename__ = "programs"
     __table_args__ = (CheckConstraint("duration_months IS NULL OR duration_months > 0", name="ck_program_duration"), CheckConstraint("is_active IN (0,1)", name="ck_program_active"))
     program_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    program_code: Mapped[str | None] = mapped_column(String(40), unique=True)
+    category_id: Mapped[int | None] = mapped_column(ForeignKey("program_categories.category_id", ondelete="RESTRICT"))
     program_name: Mapped[str] = mapped_column(String, nullable=False)
     plan_name: Mapped[str | None] = mapped_column(String)
     description: Mapped[str | None] = mapped_column(Text)
@@ -92,10 +94,11 @@ class Program(Base):
 
 class Enrollment(Base):
     __tablename__ = "student_enrollments"
-    __table_args__ = (CheckConstraint("enrollment_status IN ('Active','Completed','Withdrawn')", name="ck_enrollment_status"), CheckConstraint("end_date IS NULL OR end_date >= start_date", name="ck_enrollment_dates"), Index("ix_enrollments_student", "student_id"), Index("ix_enrollments_program", "program_id"))
+    __table_args__ = (CheckConstraint("enrollment_status IN ('Active','Completed','Withdrawn')", name="ck_enrollment_status"), CheckConstraint("end_date IS NULL OR end_date >= start_date", name="ck_enrollment_dates"), Index("ix_enrollments_student", "student_id"), Index("ix_enrollments_program", "program_id"), Index("ix_enrollments_class", "class_id"))
     enrollment_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.student_id"), nullable=False)
     program_id: Mapped[int] = mapped_column(ForeignKey("programs.program_id"), nullable=False)
+    class_id: Mapped[int | None] = mapped_column(ForeignKey("class_offerings.class_id", ondelete="RESTRICT"))
     start_date: Mapped[str] = mapped_column(String, nullable=False)
     end_date: Mapped[str | None] = mapped_column(String)
     enrollment_status: Mapped[str] = mapped_column(String, nullable=False, default="Active")

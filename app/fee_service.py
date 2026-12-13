@@ -1,6 +1,7 @@
 """Fee assignment, monthly billing, payment, adjustment and balance operations."""
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from uuid import uuid4
 
 from sqlalchemy import func, select
 
@@ -10,12 +11,13 @@ from app.fee_models import (
     FeeAdjustment,
     FeeComponent,
     FeePlan,
+    FeePlanFamily,
     MonthlyFeeCharge,
     Payment,
     PaymentAllocation,
     StudentFeeAssignment,
 )
-from app.models import AuditLog, Student
+from app.models import AuditLog, Enrollment, Student
 
 
 class FeeError(ValueError): pass
@@ -42,12 +44,46 @@ def create_academic_year(name, start_date, end_date, activate=False):
 
 def create_fee_plan(academic_year_id,name,grade_or_program=None,currency_code="AFN"):
     with SessionLocal.begin() as db:
-        if db.get(AcademicYear,academic_year_id) is None: raise FeeError("Academic year not found.")
+        academic_year=db.get(AcademicYear,academic_year_id)
+        if academic_year is None: raise FeeError("Academic year not found.")
         name=(name or "").strip(); currency=(currency_code or "").strip().upper()
         if not name or len(name)>100: raise FeeError("Plan name is required (maximum 100 characters).")
         if len(currency)!=3 or not currency.isalpha() or not currency.isascii(): raise FeeError("Currency must be a three-letter code, e.g. AFN.")
-        row=FeePlan(academic_year_id=academic_year_id,name=name,grade_or_program=(grade_or_program or "").strip() or None,currency_code=currency,is_active=True,created_at=_now())
+        family=FeePlanFamily(family_code=f"FAM-{uuid4().hex[:16].upper()}",family_name=name,is_active=True,created_at=_now())
+        db.add(family); db.flush()
+        row=FeePlan(family_id=family.family_id,version_no=1,effective_from=academic_year.start_date,effective_to=academic_year.end_date,approved_by="Administrator",academic_year_id=academic_year_id,name=name,grade_or_program=(grade_or_program or "").strip() or None,currency_code=currency,is_active=True,created_at=_now())
         db.add(row); db.flush(); return row.id
+
+def create_fee_plan_version(fee_plan_id, effective_from, component_amounts=None, approved_by=None, academic_year_id=None):
+    """Clone a plan as a new dated version; never edit the previous version in place."""
+    try: effective=date.fromisoformat(effective_from) if isinstance(effective_from,str) else effective_from
+    except ValueError as exc: raise FeeError("Effective date must use YYYY-MM-DD.") from exc
+    if not isinstance(effective,date) or effective.day!=1 or not (approved_by or "").strip():
+        raise FeeError("Fee version must start on the first of a month and have an approver.")
+    component_amounts=component_amounts or {}
+    with SessionLocal.begin() as db:
+        old=db.get(FeePlan,fee_plan_id)
+        if not old or not old.family_id: raise FeeError("Versioned fee plan not found.")
+        if old.effective_from and effective<=old.effective_from: raise FeeError("New version must start after the selected version began.")
+        newer=db.scalar(select(FeePlan.id).where(FeePlan.family_id==old.family_id,FeePlan.effective_from>=effective))
+        if newer: raise FeeError("A later fee version already exists; versions cannot overlap or be reordered silently.")
+        target_year_id=academic_year_id or old.academic_year_id
+        year=db.get(AcademicYear,target_year_id)
+        if not year or effective<year.start_date or effective>year.end_date: raise FeeError("Effective date must fall within the selected Academic Year.")
+        components=db.scalars(select(FeeComponent).where(FeeComponent.fee_plan_id==old.id,FeeComponent.is_active.is_(True))).all()
+        if not components: raise FeeError("Add fee components to the original plan before creating a version.")
+        prior_end=effective-date.resolution
+        old.effective_to=prior_end
+        new=FeePlan(family_id=old.family_id,version_no=old.version_no+1,effective_from=effective,effective_to=year.end_date,
+            approved_by=approved_by.strip(),academic_year_id=target_year_id,name=old.name,
+            grade_or_program=old.grade_or_program,currency_code=old.currency_code,is_active=True,created_at=_now())
+        db.add(new); db.flush()
+        for component in components:
+            amount=money(component_amounts.get(component.name,component.amount))
+            db.add(FeeComponent(fee_plan_id=new.id,name=component.name,amount=amount,
+                billing_frequency=component.billing_frequency,is_required=component.is_required,is_active=True))
+        db.flush(); return new.id
+
 
 def add_fee_component(fee_plan_id,name,amount,billing_frequency="MONTHLY",is_required=True):
     amount=money(amount); freq=billing_frequency.upper()
@@ -56,39 +92,84 @@ def add_fee_component(fee_plan_id,name,amount,billing_frequency="MONTHLY",is_req
     if not name or len(name)>80: raise FeeError("Component name is required (maximum 80 characters).")
     with SessionLocal.begin() as db:
         if db.get(FeePlan,fee_plan_id) is None: raise FeeError("Fee plan not found.")
+        from app.academic_models import OfferingFeePlan
+        if db.scalar(select(OfferingFeePlan.offering_id).where(OfferingFeePlan.fee_plan_id==fee_plan_id)):
+            raise FeeError("A fee plan already assigned to an Offering is immutable; create a new fee version.")
+        if db.scalar(select(StudentFeeAssignment.id).where(StudentFeeAssignment.fee_plan_id==fee_plan_id)):
+            raise FeeError("A fee plan already used by an Enrollment is immutable; create a new fee version.")
         row=FeeComponent(fee_plan_id=fee_plan_id,name=name,amount=amount,billing_frequency=freq,is_required=bool(is_required),is_active=True)
         db.add(row); db.flush(); return row.id
 
-def assign_plan(student_id,fee_plan_id,start_month=1,end_month=10,monthly_amount_override=None):
+def assign_plan(student_id,fee_plan_id,start_month=1,end_month=10,monthly_amount_override=None,enrollment_id=None):
     if not 1<=start_month<=12 or not 1<=end_month<=12 or start_month>end_month: raise FeeError("Invalid billing month range.")
     override=money(monthly_amount_override) if monthly_amount_override is not None else None
     with SessionLocal.begin() as db:
         student=db.get(Student,student_id); plan=db.get(FeePlan,fee_plan_id)
         if not student or student.status!="Active": raise FeeError("Active student not found.")
         if not plan or not plan.is_active: raise FeeError("Active fee plan not found.")
-        duplicate=db.scalar(select(StudentFeeAssignment.id).where(StudentFeeAssignment.student_id==student_id,StudentFeeAssignment.academic_year_id==plan.academic_year_id,StudentFeeAssignment.is_active==True))
-        if duplicate: raise FeeError("Student already has an active fee assignment for this academic year.")
-        row=StudentFeeAssignment(student_id=student_id,fee_plan_id=fee_plan_id,academic_year_id=plan.academic_year_id,monthly_amount_override=override,start_month=start_month,end_month=end_month,assigned_at=_now(),is_active=True)
+        if enrollment_id is not None:
+            enrollment=db.get(Enrollment,enrollment_id)
+            if not enrollment or enrollment.student_id != student_id or enrollment.enrollment_status != "Active":
+                raise FeeError("Choose an active enrollment belonging to this student.")
+            duplicate=db.scalar(select(StudentFeeAssignment.id).where(StudentFeeAssignment.enrollment_id==enrollment_id,StudentFeeAssignment.academic_year_id==plan.academic_year_id,StudentFeeAssignment.is_active.is_(True)))
+        else:
+            duplicate=db.scalar(select(StudentFeeAssignment.id).where(StudentFeeAssignment.student_id==student_id,StudentFeeAssignment.academic_year_id==plan.academic_year_id,StudentFeeAssignment.is_active.is_(True),StudentFeeAssignment.enrollment_id.is_(None)))
+        if duplicate: raise FeeError("An active fee assignment already exists for this enrollment and academic year.")
+        row=StudentFeeAssignment(student_id=student_id,enrollment_id=enrollment_id,fee_plan_id=fee_plan_id,academic_year_id=plan.academic_year_id,monthly_amount_override=override,start_month=start_month,end_month=end_month,assigned_at=_now(),is_active=True)
         db.add(row); db.flush(); return row.id
 
 def generate_monthly_charges(assignment_id,billing_year,due_day=10):
-    """Idempotently create component charges for every assigned billing month."""
+    """Idempotently issue frozen charges from the fee version effective in each month."""
     if not 1<=due_day<=28: raise FeeError("Due day must be between 1 and 28.")
     count=0
     with SessionLocal.begin() as db:
         assignment=db.get(StudentFeeAssignment,assignment_id)
         if not assignment or not assignment.is_active: raise FeeError("Active fee assignment not found.")
-        components=db.scalars(select(FeeComponent).where(FeeComponent.fee_plan_id==assignment.fee_plan_id,FeeComponent.is_active.is_(True))).all()
-        monthly_components=[c for c in components if c.billing_frequency=="MONTHLY"]
-        if assignment.monthly_amount_override is not None and len(monthly_components)!=1:
-            raise FeeError("A monthly override requires exactly one active monthly component in the plan.")
-        for month in range(assignment.start_month,assignment.end_month+1):
+        if assignment.billing_start_date:
+            begin=max(assignment.billing_start_date,date(billing_year,1,1))
+            finish=min(assignment.billing_end_date or date(billing_year,12,31),date(billing_year,12,31))
+            if finish<begin:return 0
+            months=[]; cursor=date(begin.year,begin.month,1)
+            while cursor<=finish:
+                months.append(cursor.month)
+                cursor=date(cursor.year+1,1,1) if cursor.month==12 else date(cursor.year,cursor.month+1,1)
+        else:
+            months=list(range(assignment.start_month,assignment.end_month+1))
+            begin=date(billing_year,assignment.start_month,1)
+        for month in months:
+            month_start=date(billing_year,month,1)
+            plan_id=assignment.fee_plan_id
+            academic_year_id=assignment.academic_year_id
+            if assignment.enrollment_id:
+                from app.academic_models import OfferingFeePlan
+                from app.models import Enrollment
+                enrollment=db.get(Enrollment,assignment.enrollment_id)
+                if enrollment and enrollment.class_id:
+                    effective=db.scalar(select(OfferingFeePlan).where(
+                        OfferingFeePlan.offering_id==enrollment.class_id,
+                        OfferingFeePlan.valid_from<=month_start.isoformat(),
+                        (OfferingFeePlan.valid_to.is_(None))|(OfferingFeePlan.valid_to>=month_start.isoformat())))
+                    if effective: plan_id=effective.fee_plan_id
+            plan=db.get(FeePlan,plan_id)
+            if plan: academic_year_id=plan.academic_year_id
+            components=db.scalars(select(FeeComponent).where(FeeComponent.fee_plan_id==plan_id,FeeComponent.is_active.is_(True))).all()
+            monthly=[c for c in components if c.billing_frequency=="MONTHLY"]
+            if assignment.monthly_amount_override is not None and len(monthly)!=1:
+                raise FeeError("A monthly override requires exactly one active monthly component in each fee version.")
             for component in components:
-                if component.billing_frequency=="ONE_TIME" and month!=assignment.start_month: continue
-                exists=db.scalar(select(MonthlyFeeCharge.id).where(MonthlyFeeCharge.student_fee_assignment_id==assignment_id,MonthlyFeeCharge.fee_component_id==component.id,MonthlyFeeCharge.billing_year==billing_year,MonthlyFeeCharge.billing_month==month))
+                if component.billing_frequency=="ONE_TIME":
+                    if assignment.billing_start_date:
+                        if (billing_year,month)!=(assignment.billing_start_date.year,assignment.billing_start_date.month): continue
+                    elif month!=assignment.start_month: continue
+                exists=db.scalar(select(MonthlyFeeCharge.id).where(
+                    MonthlyFeeCharge.student_fee_assignment_id==assignment_id,
+                    MonthlyFeeCharge.fee_component_id==component.id,
+                    MonthlyFeeCharge.billing_year==billing_year,MonthlyFeeCharge.billing_month==month))
                 if exists: continue
                 amount=(assignment.monthly_amount_override if assignment.monthly_amount_override is not None else component.amount) if component.billing_frequency=="MONTHLY" else component.amount
-                db.add(MonthlyFeeCharge(student_fee_assignment_id=assignment_id,fee_component_id=component.id,academic_year_id=assignment.academic_year_id,billing_year=billing_year,billing_month=month,due_date=date(billing_year,month,due_day),amount_due=amount,created_at=_now())); count+=1
+                db.add(MonthlyFeeCharge(student_fee_assignment_id=assignment_id,fee_component_id=component.id,
+                    academic_year_id=academic_year_id,billing_year=billing_year,billing_month=month,
+                    due_date=date(billing_year,month,due_day),amount_due=amount,created_at=_now())); count+=1
         db.flush()
     return count
 

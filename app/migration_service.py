@@ -10,7 +10,7 @@ from sqlalchemy import Engine, text
 
 from app.database import Base
 
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 8
 
 
 def _migration_1_initial_metadata(connection) -> None:
@@ -196,6 +196,14 @@ def _migration_7_period_closing_controls(connection) -> None:
         ), dict(row._mapping))
 
 
+def _migration_8_app_settings(connection) -> None:
+    """Add the key/value settings table used for saved language and theme."""
+    connection.exec_driver_sql(
+        "CREATE TABLE IF NOT EXISTS app_settings ("
+        "key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+
+
 MIGRATIONS = {
     1: _migration_1_initial_metadata,
     2: _migration_2_teacher_commission,
@@ -204,6 +212,7 @@ MIGRATIONS = {
     5: _migration_5_program_course_offering,
     6: _migration_6_fee_plan_versions,
     7: _migration_7_period_closing_controls,
+    8: _migration_8_app_settings,
 }
 
 

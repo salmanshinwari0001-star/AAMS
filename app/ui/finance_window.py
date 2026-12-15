@@ -11,42 +11,58 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from app import i18n
 from app.finance_service import FinanceError, _afn, financial_summary
+
+FIELD_KEYS = (
+    ("fee_income_minor", "Confirmed fee payments"),
+    ("refunds_minor", "Paid refunds"),
+    ("other_income_minor", "Other income"),
+    ("expenses_minor", "Approved expenses"),
+    ("salary_recognized_minor", "Approved teacher salary"),
+    ("profit_loss_minor", "Net profit / loss"),
+    ("cash_bank_balance_minor", "Combined cash + bank balance"),
+)
 
 
 class FinanceWindow(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Center Financial Overview")
         self.resize(520, 320)
         root = QVBoxLayout(self)
-        form = QFormLayout()
+        self.form = QFormLayout()
         self.start_date = QDateEdit(calendarPopup=True)
         self.end_date = QDateEdit(calendarPopup=True)
         self.start_date.setDate(QDate.currentDate().addDays(1 - QDate.currentDate().day()))
         self.end_date.setDate(QDate.currentDate())
-        form.addRow("From", self.start_date)
-        form.addRow("Through", self.end_date)
-        root.addLayout(form)
+        self.start_label = QLabel()
+        self.end_label = QLabel()
+        self.form.addRow(self.start_label, self.start_date)
+        self.form.addRow(self.end_label, self.end_date)
+        root.addLayout(self.form)
         buttons = QHBoxLayout()
-        refresh = QPushButton("Refresh report")
-        refresh.clicked.connect(self.refresh)
-        buttons.addWidget(refresh)
+        self.refresh_button = QPushButton()
+        self.refresh_button.clicked.connect(self.refresh)
+        buttons.addWidget(self.refresh_button)
         root.addLayout(buttons)
         self.labels = {}
-        for key, title in (
-            ("fee_income_minor", "Confirmed fee payments"),
-            ("refunds_minor", "Paid refunds"),
-            ("other_income_minor", "Other income"),
-            ("expenses_minor", "Approved expenses"),
-            ("salary_recognized_minor", "Approved teacher salary"),
-            ("profit_loss_minor", "Net profit / loss"),
-            ("cash_bank_balance_minor", "Combined cash + bank balance"),
-        ):
+        self.title_labels = {}
+        for key, title in FIELD_KEYS:
+            title_label = QLabel()
+            self.title_labels[key] = title_label
             label = QLabel("—")
             self.labels[key] = label
-            root.addWidget(QLabel(title))
+            root.addWidget(title_label)
             root.addWidget(label)
+        self.retranslate()
+
+    def retranslate(self):
+        self.setWindowTitle(i18n.t("Center Financial Overview"))
+        self.start_label.setText(i18n.t("From"))
+        self.end_label.setText(i18n.t("Through"))
+        self.refresh_button.setText(i18n.t("Refresh report"))
+        for key, title in FIELD_KEYS:
+            self.title_labels[key].setText(i18n.t(title))
         self.refresh()
 
     def refresh(self):
@@ -55,7 +71,7 @@ class FinanceWindow(QDialog):
         try:
             values = financial_summary(start, end)
         except FinanceError as exc:
-            QMessageBox.warning(self, "Financial report", str(exc))
+            QMessageBox.warning(self, i18n.t("Financial report"), str(exc))
             return
         for key, label in self.labels.items():
             label.setText(f"{_afn(values[key]):,.2f} AFN")

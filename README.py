@@ -112,4 +112,14 @@ full backup rollback hardening, voice recognition, local AI model integration,
 AI human-review workflow, and an actual Windows EXE build/test remain future work (the build script is provided).
 Pashto speech accuracy requires offline model selection and real-user tests.
 Validate backups on a separate copy before relying on them for production data.
+
+
+LANGUAGES AND THEMES
+--------------------
+* The main window toolbar shows a language button (cycle English -> Pashto
+  (پښتو) -> Dari (دري)).  The whole interface, including open child windows,
+  is retranslated immediately and Pashto/Dari switch to right-to-left layout.
+* The theme button switches between the light (سپین) and dark (توره) themes.
+* Both choices are stored in the `app_settings` table (keys `ui.language` and
+  `ui.theme`) and restored at the next start.
 """

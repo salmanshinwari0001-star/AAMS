@@ -1,4 +1,5 @@
-"""PySide6 student register with opt-in optional fields and photo avatars."""
+"""PySide6 student register with opt-in optional fields, photo avatars,
+three-language interface (Pashto / Dari / English) and light/dark themes."""
 import sqlite3
 import sys
 from typing import ClassVar
@@ -28,6 +29,8 @@ from PySide6.QtWidgets import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import i18n
+from app import theme as app_theme
 from app.backup_service import BackupError, create_backup, restore_backup
 from app.database import initialize_database
 from app.photo_service import (
@@ -64,10 +67,11 @@ class StudentForm(QDialog):
         ("address", "Address", False),
         ("notes", "Notes", False),
     ]
+    GENDER_VALUES = ("Male", "Female", "Other")
 
     def __init__(self, parent=None, record=None):
         super().__init__(parent)
-        self.setWindowTitle("Student details")
+        self.setWindowTitle(i18n.t("Student details"))
         self.setMinimumWidth(460)
         self.fields = {}
         self.optional_checks = {}
@@ -79,29 +83,31 @@ class StudentForm(QDialog):
             widget = QLineEdit()
             self.fields[key] = widget
             if required:
-                form.addRow(label, widget)
+                form.addRow(i18n.t(label), widget)
             else:
                 self._add_optional(form, key, label, widget)
 
         self.dob = QDateEdit()
         self.dob.setCalendarPopup(True)
-        self.dob.setSpecialValueText("Not set")
+        self.dob.setSpecialValueText(i18n.t("Not set"))
         self.dob.setMinimumDate(QDate(1900, 1, 1))
         self.dob.setMaximumDate(QDate.currentDate())
         self.dob.setDate(self.dob.minimumDate())
         self._add_optional(form, "date_of_birth", "Date of birth", self.dob)
 
         self.gender = QComboBox()
-        self.gender.addItems(["", "Male", "Female", "Other"])
+        self.gender.addItem("", "")
+        for value in self.GENDER_VALUES:
+            self.gender.addItem(i18n.t(value), value)
         self._add_optional(form, "gender", "Gender", self.gender)
 
         self.admission = QDateEdit()
         self.admission.setCalendarPopup(True)
         self.admission.setDate(QDate.currentDate())
-        form.addRow("Admission date (required)", self.admission)
+        form.addRow(i18n.t("Admission date (required)"), self.admission)
 
-        self.photo_check = QCheckBox("Add a profile photo")
-        self.photo_button = QPushButton("Choose photo…")
+        self.photo_check = QCheckBox(i18n.t("Add a profile photo"))
+        self.photo_button = QPushButton(i18n.t("Choose photo…"))
         self.photo_button.setEnabled(False)
         self.photo_check.toggled.connect(self.photo_button.setEnabled)
         self.photo_check.toggled.connect(self._photo_toggled)
@@ -115,9 +121,11 @@ class StudentForm(QDialog):
         form.addRow(self.photo_check, self.photo_row)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        self.button_box = buttons
         buttons.accepted.connect(self._accept_if_valid)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+        self._set_button_texts()
 
         self._set_placeholder()
         if record:
@@ -132,7 +140,9 @@ class StudentForm(QDialog):
                     self.dob.setDate(value)
                     self.optional_checks["date_of_birth"].setChecked(True)
             if record.gender:
-                self.gender.setCurrentText(record.gender)
+                index = self.gender.findData(record.gender)
+                if index >= 0:
+                    self.gender.setCurrentIndex(index)
                 self.optional_checks["gender"].setChecked(True)
             value = QDate.fromString(record.admission_date, "yyyy-MM-dd")
             if value.isValid():
@@ -142,8 +152,12 @@ class StudentForm(QDialog):
                 self.photo_check.setChecked(True)
                 self._show_photo(str(self.existing_photo))
 
+    def _set_button_texts(self):
+        self.button_box.button(QDialogButtonBox.Save).setText(i18n.t("Save"))
+        self.button_box.button(QDialogButtonBox.Cancel).setText(i18n.t("Cancel"))
+
     def _add_optional(self, form, key, label, widget):
-        check = QCheckBox(f"Enter {label.lower()}")
+        check = QCheckBox(i18n.t("Enter {field}").format(field=i18n.t(label).lower()))
         widget.setEnabled(False)
         check.toggled.connect(widget.setEnabled)
         self.optional_checks[key] = check
@@ -170,7 +184,7 @@ class StudentForm(QDialog):
 
     def choose_photo(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Choose student photo", "", "Images (*.jpg *.jpeg *.png *.webp)"
+            self, i18n.t("Choose student photo"), "", "Images (*.jpg *.jpeg *.png *.webp)"
         )
         if path:
             self.photo_source = path
@@ -192,41 +206,60 @@ class StudentForm(QDialog):
                 continue
             value = widget.text().strip()
             if key in self.optional_checks and not value:
-                raise ValueError(f"{key.replace('_', ' ').title()} was selected; enter a value or untick it.")
+                raise ValueError(
+                    i18n.t("{field} was selected; enter a value or untick it.").format(
+                        field=key.replace("_", " ").title()
+                    )
+                )
             result[key] = value
 
         if self.optional_checks["date_of_birth"].isChecked():
             if self.dob.date() == self.dob.minimumDate():
-                raise ValueError("Date of birth was selected; choose a date or untick it.")
+                raise ValueError(i18n.t("Date of birth was selected; choose a date or untick it."))
             result["date_of_birth"] = self.dob.date().toString("yyyy-MM-dd")
         else:
             result["date_of_birth"] = None
 
         if self.optional_checks["gender"].isChecked():
-            if not self.gender.currentText():
-                raise ValueError("Gender was selected; choose a value or untick it.")
-            result["gender"] = self.gender.currentText()
+            if not self.gender.currentData():
+                raise ValueError(i18n.t("Gender was selected; choose a value or untick it."))
+            result["gender"] = self.gender.currentData()
         else:
             result["gender"] = None
 
         result["admission_date"] = self.admission.date().toString("yyyy-MM-dd")
         if self.photo_check.isChecked() and not (self.photo_source or self.existing_photo):
-            raise ValueError("Photo was selected; choose an image or untick it.")
+            raise ValueError(i18n.t("Photo was selected; choose an image or untick it."))
         return result
 
     def _accept_if_valid(self):
         try:
             self.values()
         except ValueError as exc:
-            QMessageBox.warning(self, "Check the form", str(exc))
+            QMessageBox.warning(self, i18n.t("Check the form"), str(exc))
             return
         self.accept()
 
 
 class MainWindow(QMainWindow):
+    ACTION_KEYS: ClassVar[list[tuple[str, str]]] = [
+        ("Add student", "add_student"),
+        ("Edit selected", "edit_student"),
+        ("Deactivate", "deactivate"),
+        ("Guardians / courses", "open_relations"),
+        ("Fee management", "open_fees"),
+        ("Programs / Courses", "open_program_courses"),
+        ("Center Financial Overview", "open_finance"),
+        ("Monthly closing", "open_monthly_close"),
+        ("Backup / restore", "backup_restore"),
+    ]
+    TABLE_HEADER_KEYS: ClassVar[list[str]] = [
+        "Photo", "Code", "Name", "Father name", "Phone", "Admission date", "Status",
+    ]
+
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Adeeb Management System — Students")
+        self.setWindowTitle(i18n.t("Adeeb Management System — Students"))
         self.resize(1100, 660)
         root = QWidget()
         self.setCentralWidget(root)
@@ -234,37 +267,90 @@ class MainWindow(QMainWindow):
 
         bar = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search code, name, father name, phone…")
+        self.search.setPlaceholderText(i18n.t("Search code, name, father name, phone…"))
         self.search.textChanged.connect(self.refresh)
         bar.addWidget(self.search)
-        self.inactive = QCheckBox("Include inactive")
+        self.inactive = QCheckBox(i18n.t("Include inactive"))
         self.inactive.setChecked(True)
         self.inactive.stateChanged.connect(self.refresh)
         bar.addWidget(self.inactive)
-        actions = [
-            ("Add student", self.add_student), ("Edit selected", self.edit_student),
-            ("Deactivate", self.deactivate), ("Guardians / courses", self.open_relations),
-            ("Fee management", self.open_fees), ("Programs / Courses", self.open_program_courses),
-            ("Center Financial Overview", self.open_finance),
-            ("Monthly closing", self.open_monthly_close),
-            ("Backup / restore", self.backup_restore),
-        ]
-        for label, handler in actions:
-            button = QPushButton(label)
-            button.clicked.connect(handler)
+        self.action_buttons = {}
+        for key, handler_name in self.ACTION_KEYS:
+            button = QPushButton(i18n.t(key))
+            button.clicked.connect(getattr(self, handler_name))
             bar.addWidget(button)
+            self.action_buttons[key] = button
         layout.addLayout(bar)
 
+        settings_bar = QHBoxLayout()
+        self.language_button = QPushButton()
+        self.language_button.setToolTip(i18n.t("Click to switch language: English / Pashto / Dari"))
+        self.language_button.clicked.connect(self.cycle_language)
+        settings_bar.addWidget(self.language_button)
+        self.theme_button = QPushButton()
+        self.theme_button.setToolTip(i18n.t("Click to switch between light and dark theme"))
+        self.theme_button.clicked.connect(self.toggle_theme)
+        settings_bar.addWidget(self.theme_button)
+        settings_bar.addStretch(1)
+        layout.addLayout(settings_bar)
+
         self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(
-            ["Photo", "Code", "Name", "Father name", "Phone", "Admission date", "Status"]
-        )
+        self.table.setHorizontalHeaderLabels([i18n.t(key) for key in self.TABLE_HEADER_KEYS])
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setColumnWidth(0, 60)
         self.table.setColumnWidth(1, 150)
         self.table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.table)
+        self.retranslate()
+
+    @staticmethod
+    def _select_combo_data(combo, value):
+        combo.blockSignals(True)
+        index = combo.findData(value)
+        if index >= 0:
+            combo.setCurrentIndex(index)
+        combo.blockSignals(False)
+
+    def cycle_language(self):
+        """Switch the interface language button: English -> Pashto -> Dari -> English."""
+        self.switch_language(i18n.next_language())
+
+    def switch_language(self, code):
+        """Switch the whole application language live and repaint open windows."""
+        i18n.set_language(code)
+        i18n.save_language(code)
+        i18n.apply_language(QApplication.instance())
+        self.retranslate()
+        for attr in ("relations_window", "fee_window", "finance_window",
+                     "program_course_window", "monthly_close_window"):
+            window = getattr(self, attr, None)
+            if window is not None and hasattr(window, "retranslate"):
+                window.retranslate()
+
+    def toggle_theme(self):
+        """Switch between the light and dark themes and save the choice."""
+        code = app_theme.next_theme()
+        app_theme.set_theme(code)
+        app_theme.save_theme(code)
+        app_theme.apply_theme(QApplication.instance(), code)
+        self.retranslate()
+
+    def retranslate(self):
+        self.setWindowTitle(i18n.t("Adeeb Management System — Students"))
+        self.search.setPlaceholderText(i18n.t("Search code, name, father name, phone…"))
+        self.inactive.setText(i18n.t("Include inactive"))
+        for key, button in self.action_buttons.items():
+            button.setText(i18n.t(key))
+        self.language_button.setText(
+            f"{i18n.t('Language')}: {i18n.language_name()}"
+        )
+        self.language_button.setToolTip(i18n.t("Click to switch language: English / Pashto / Dari"))
+        self.theme_button.setText(
+            f"{i18n.t('Theme')}: {i18n.t(app_theme.theme_name())}"
+        )
+        self.theme_button.setToolTip(i18n.t("Click to switch between light and dark theme"))
+        self.table.setHorizontalHeaderLabels([i18n.t(key) for key in self.TABLE_HEADER_KEYS])
         self.refresh()
 
     def refresh(self, *_):
@@ -290,7 +376,7 @@ class MainWindow(QMainWindow):
                 student.father_name,
                 student.phone or "",
                 student.admission_date,
-                student.status,
+                i18n.t(student.status),
             ]
             for column, value in enumerate(values, start=1):
                 self.table.setItem(row_index, column, QTableWidgetItem(value))
@@ -311,7 +397,7 @@ class MainWindow(QMainWindow):
     def selected(self):
         row = self.table.currentRow()
         if row < 0:
-            QMessageBox.information(self, "Select student", "Choose a student first.")
+            QMessageBox.information(self, i18n.t("Select student"), i18n.t("Choose a student first."))
             return None
         return self.rows[row]
 
@@ -341,48 +427,60 @@ class MainWindow(QMainWindow):
                 clear_current_photo(saved_id)
             self.refresh()
         except (ValidationError, PhotoError, SQLAlchemyError, OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Cannot save", str(exc))
+            QMessageBox.warning(self, i18n.t("Cannot save"), str(exc))
 
     def deactivate(self):
         student = self.selected()
         if student is None:
             return
-        if QMessageBox.question(self, "Deactivate", f"Mark {student.student_code} inactive?") == QMessageBox.Yes:
+        question = i18n.t("Mark {code} inactive?").format(code=student.student_code)
+        if QMessageBox.question(self, i18n.t("Deactivate"), question) == QMessageBox.Yes:
             try:
                 deactivate_student(student.student_id)
                 self.refresh()
             except ValidationError as exc:
-                QMessageBox.warning(self, "Cannot deactivate", str(exc))
+                QMessageBox.warning(self, i18n.t("Cannot deactivate"), str(exc))
 
     def backup_restore(self):
+        create_label = i18n.t("Create backup")
+        restore_label = i18n.t("Restore backup")
         action, ok = QInputDialog.getItem(
-            self, "Backup / restore", "Choose action", ["Create backup", "Restore backup"], 0, False
+            self, i18n.t("Backup / restore"), i18n.t("Choose action"),
+            [create_label, restore_label], 0, False
         )
         if not ok:
             return
-        if action == "Create backup":
+        if action == create_label:
             path, _ = QFileDialog.getSaveFileName(
-                self, "Save AMS backup", "ams-backup.zip", "ZIP archive (*.zip)"
+                self, i18n.t("Save AMS backup"), "ams-backup.zip", "ZIP archive (*.zip)"
             )
             if not path:
                 return
             try:
                 create_backup(path)
-                QMessageBox.information(self, "Backup complete", f"Saved backup to {path}")
+                QMessageBox.information(
+                    self, i18n.t("Backup complete"),
+                    i18n.t("Saved backup to {path}").format(path=path),
+                )
             except (BackupError, OSError, sqlite3.Error) as exc:
-                QMessageBox.warning(self, "Backup failed", str(exc))
+                QMessageBox.warning(self, i18n.t("Backup failed"), str(exc))
         else:
-            path, _ = QFileDialog.getOpenFileName(self, "Choose AMS backup", "", "ZIP archive (*.zip)")
+            path, _ = QFileDialog.getOpenFileName(
+                self, i18n.t("Choose AMS backup"), "", "ZIP archive (*.zip)"
+            )
             if not path:
                 return
-            question = "This replaces the local database and photo/audio files. Continue?"
-            if QMessageBox.question(self, "Restore backup", question) != QMessageBox.Yes:
+            question = i18n.t("This replaces the local database and photo/audio files. Continue?")
+            if QMessageBox.question(self, i18n.t("Restore backup"), question) != QMessageBox.Yes:
                 return
             try:
                 restore_backup(path)
-                QMessageBox.information(self, "Restore complete", "Restart AMS to use the restored data.")
+                QMessageBox.information(
+                    self, i18n.t("Restore complete"),
+                    i18n.t("Restart AMS to use the restored data."),
+                )
             except (BackupError, OSError, sqlite3.Error) as exc:
-                QMessageBox.warning(self, "Restore failed", str(exc))
+                QMessageBox.warning(self, i18n.t("Restore failed"), str(exc))
 
     def open_relations(self):
         self.relations_window = RelationsWindow(self)
@@ -408,6 +506,9 @@ class MainWindow(QMainWindow):
 def run():
     initialize_database()
     app = QApplication(sys.argv)
+    i18n.set_language(i18n.load_language())
+    i18n.apply_language(app)
+    app_theme.apply_theme(app, app_theme.load_theme())
     window = MainWindow()
     window.show()
     sys.exit(app.exec())

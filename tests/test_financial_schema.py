@@ -29,15 +29,15 @@ def test_financial_tables_use_integer_money_and_preserve_references():
 def test_additive_schema_migration_is_versioned_and_idempotent():
     engine = create_engine("sqlite:///:memory:")
     try:
-        assert upgrade_database(engine) == 7
-        assert upgrade_database(engine) == 7
+        assert upgrade_database(engine) == 8
+        assert upgrade_database(engine) == 8
         inspector = inspect(engine)
         names = set(inspector.get_table_names())
         assert {"schema_migration_versions", "financial_periods", "teacher_salaries", "financial_closes",
                 "fee_plan_families", "financial_period_reopens", "financial_close_snapshots",
                 "financial_corrections"} <= names
         with engine.connect() as connection:
-            assert connection.execute(text("select count(*) from schema_migration_versions")).scalar_one() == 7
+            assert connection.execute(text("select count(*) from schema_migration_versions")).scalar_one() == 8
     finally:
         engine.dispose()
 
@@ -52,7 +52,7 @@ def test_migration_7_adds_period_closing_columns_and_preserves_legacy_close():
             connection.execute(text("""INSERT INTO financial_closes(period_id, admin_id, closed_at, fee_income_minor, refunds_minor,
                 other_income_minor, expenses_minor, salary_minor, receivable_minor, payable_minor, cash_minor, bank_minor,
                 profit_loss_minor, source_hash) VALUES (1, 1, '2026-02-01T00:00:00+00:00', 100, 0, 0, 0, 0, 0, 0, 100, 0, 100, 'abc')"""))
-        assert upgrade_database(engine) == 7
+        assert upgrade_database(engine) == 8
         with engine.connect() as connection:
             columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(financial_periods)")}
             assert {"reopen_count", "closed_at", "reopened_at"} <= columns

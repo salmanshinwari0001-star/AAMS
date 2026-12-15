@@ -137,3 +137,9 @@ class AuditLog(Base):
     changed_fields: Mapped[str | None] = mapped_column(Text)
     action_date: Mapped[str] = mapped_column(String, nullable=False)
     actor: Mapped[str | None] = mapped_column(String)
+
+class AppSetting(Base):
+    """Key/value UI settings (language, theme) persisted per installation."""
+    __tablename__ = "app_settings"
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)

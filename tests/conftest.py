@@ -31,12 +31,14 @@ def isolated_database(monkeypatch):
     from app import (
         administrator_service,
         course_service,
+        database,
         fee_assignment_service,
         fee_service,
         finance_service,
         photo_service,
         student_relations,
     )
+    monkeypatch.setattr(database, "SessionLocal", factory)
     monkeypatch.setattr(administrator_service, "SessionLocal", factory)
     monkeypatch.setattr(photo_service,"SessionLocal",factory)
     monkeypatch.setattr(student_relations,"SessionLocal",factory)

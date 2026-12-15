@@ -26,6 +26,15 @@ On Windows the database defaults to `%LOCALAPPDATA%\AdeebManagementSystem\ams.db
 defaults to `data/ams.db` in the project. Set `AMS_DATA_DIR` to choose another local folder.
 Never commit live student or payment records — `data/`, `.venv/`, build outputs and caches are ignored.
 
+## Languages and themes
+
+- The main window toolbar has a **Language** button that cycles the whole interface between
+  **English → پښتو (Pashto) → دري (Dari)** and applies right-to-left layout for Pashto and Dari.
+  Every open window is retranslated immediately; the choice is saved in `app_settings` and restored on
+  the next start.
+- The **Theme** button switches between **Light (سپین)** and **Dark (توره)** stylesheets for all
+  windows, saved the same way.
+
 ## Monthly financial closing and audit
 
 The application enforces monthly close control at both the service and SQLite trigger layers:
@@ -49,13 +58,14 @@ The application enforces monthly close control at both the service and SQLite tr
 ## Tests and verification
 
 ```bash
-.venv/bin/python -m pytest -q            # 61 tests: services, DB invariants, backup, GUI (offscreen)
+.venv/bin/python -m pytest -q            # 72 tests: services, DB invariants, backup, i18n/theme, GUI (offscreen)
 .venv/bin/ruff check app tests          # lint
 python -m compileall app main.py        # byte-compile check
 ```
 
 Tests cover students, guardians, programs/courses/offerings, fees, finance, backup/restore, database
-constraints, monthly closing control, corrections/reversals, authorized reopen and the desktop windows.
+constraints, monthly closing control, corrections/reversals, authorized reopen, the three-language catalog
+(Pashto/Dari/English), light/dark themes and the desktop windows.
 See `WINDOWS_TESTING_CHECKLIST.md` for the manual Windows 10 GUI/database/EXE acceptance checklist.
 
 ## Windows EXE build (must run on Windows)

@@ -247,3 +247,92 @@ def test_monthly_close_window_buttons_drive_full_closing_cycle(qapp, gui_modules
     assert "Approved January correction" in window.reopen_table.item(0, 4).text()
     window.close()
 
+def test_language_button_switches_whole_ui_and_layout_direction(qapp, gui_modules):
+    """The language button cycles English -> Pashto -> Dari and applies RTL."""
+    from app import i18n
+
+    main_window = gui_modules["main_window"]
+    i18n.set_language("en")
+    window = main_window.MainWindow()
+    window.show()
+    qapp.processEvents()
+    assert "Adeeb Management System" in window.windowTitle()
+    assert window.language_button.text().endswith("English")
+    assert QtWidgets.QApplication.layoutDirection() == QtCore.Qt.LeftToRight
+
+    window.cycle_language()  # -> Pashto
+    qapp.processEvents()
+    assert i18n.get_language() == "ps"
+    assert "اديب" in window.windowTitle()
+    assert "پښتو" in window.language_button.text()
+    assert window.action_buttons["Add student"].text() == "زده‌کوونکی اضافه کړه"
+    assert window.table.horizontalHeaderItem(1).text() == "کوډ"
+    assert QtWidgets.QApplication.layoutDirection() == QtCore.Qt.RightToLeft
+
+    window.cycle_language()  # -> Dari
+    qapp.processEvents()
+    assert i18n.get_language() == "fa"
+    assert "ادیب" in window.windowTitle()
+    assert window.action_buttons["Monthly closing"].text() == "بستن ماهانه"
+    assert QtWidgets.QApplication.layoutDirection() == QtCore.Qt.RightToLeft
+
+    window.cycle_language()  # -> English
+    qapp.processEvents()
+    assert i18n.get_language() == "en"
+    assert window.action_buttons["Add student"].text() == "Add student"
+    assert QtWidgets.QApplication.layoutDirection() == QtCore.Qt.LeftToRight
+    window.close()
+
+
+def test_language_button_repaints_open_child_windows(qapp, gui_modules):
+    """Child windows that are already open are retranslated live."""
+    from app import i18n
+
+    main_window = gui_modules["main_window"]
+    i18n.set_language("en")
+    window = main_window.MainWindow()
+    window.show()
+    window.open_fees()
+    window.open_finance()
+    window.open_monthly_close()
+    qapp.processEvents()
+    assert "Fee Management" in window.fee_window.windowTitle()
+
+    window.switch_language("ps")
+    qapp.processEvents()
+    assert "د فیس مدیریت" in window.fee_window.windowTitle()
+    assert "د مرکز مالي کتنه" in window.finance_window.windowTitle()
+    assert "میاشتنی مالي بندول" in window.monthly_close_window.windowTitle()
+    for child in (window.fee_window, window.finance_window, window.monthly_close_window):
+        child.close()
+    i18n.set_language("en")
+    window.close()
+
+
+def test_theme_button_toggles_light_and_dark_stylesheet(qapp, gui_modules):
+    """The theme button applies the light/dark stylesheet to the application."""
+    from app import theme as app_theme
+
+    main_window = gui_modules["main_window"]
+    app_theme.set_theme("light")
+    window = main_window.MainWindow()
+    window.show()
+    qapp.processEvents()
+    app_theme.apply_theme(qapp, "light")
+    assert "#f5f7fa" in qapp.styleSheet()
+    assert "سپین" not in window.theme_button.text()  # English labels active
+
+    window.toggle_theme()
+    qapp.processEvents()
+    assert app_theme.get_theme() == "dark"
+    assert "#161d27" in qapp.styleSheet()
+    assert "Dark" in window.theme_button.text()
+
+    window.toggle_theme()
+    qapp.processEvents()
+    assert app_theme.get_theme() == "light"
+    assert "#f5f7fa" in qapp.styleSheet()
+    assert "Light" in window.theme_button.text()
+    window.close()
+    app_theme.set_theme("light")
+

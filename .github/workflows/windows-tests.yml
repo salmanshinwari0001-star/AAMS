@@ -19,8 +19,8 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install runtime and test dependencies
@@ -45,8 +45,8 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
       - name: Install runtime and build dependencies
@@ -62,7 +62,7 @@ jobs:
         run: |
           if (!(Test-Path "dist\AMS\AMS.exe")) { throw "AMS.exe was not produced" }
           Get-Item "dist\AMS\AMS.exe" | Select-Object FullName, Length
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: AMS-windows-exe
           path: dist/AMS/

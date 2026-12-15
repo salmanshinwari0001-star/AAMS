@@ -80,7 +80,7 @@ Teacher management is available from the main window toolbar:
 ## Tests and verification
 
 ```bash
-.venv/bin/python -m pytest -q            # 105 tests: services, DB invariants, backup, i18n/theme, GUI (offscreen)
+.venv/bin/python -m pytest -q            # 106 tests: services, DB invariants, backup, i18n/theme, GUI (offscreen)
 .venv/bin/ruff check app tests          # lint
 python -m compileall app main.py        # byte-compile check
 ```

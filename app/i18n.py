@@ -585,6 +585,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "Years must look like 2018-2022.": {"ps": "کلونه باید لکه 2018-2022 وي.", "fa": "سال‌ها باید مانند 2018-2022 باشد."},
     "{code} {name} — gross {gross} AFN, adjustments {adj} AFN, net {net} AFN, paid {paid} AFN, outstanding {out} AFN — {status}": {"ps": "{code} {name} — ټول {gross} AFN، سمونونه {adj} AFN، خالص {net} AFN، تادیه {paid} AFN، پاتې {out} AFN — {status}", "fa": "{code} {name} — مجموعی {gross} AFN، تعدیلات {adj} AFN، خالص {net} AFN، پرداخت‌شده {paid} AFN، باقی‌مانده {out} AFN — {status}"},
     "{title}: {count} rows": {"ps": "{title}: {count} کتارونه", "fa": "{title}: {count} سطرها"},
+    # ---------------------------------------------------------------- dynamic teacher labels
+    "Teachers": {"ps": "ښوونکي", "fa": "معلمان"},
+    "Teacher assignments": {"ps": "د ښوونکو دندې", "fa": "تخصیص معلمان"},
+    "Present": {"ps": "حاضر", "fa": "حاضر"},
+    "Absent": {"ps": "غیر حاضر", "fa": "غایب"},
+    "Late": {"ps": "ناوخته", "fa": "دیرکرد"},
+    "Approved leave": {"ps": "منظوره رخصتي", "fa": "رخصتی تصویب‌شده"},
+    "Unapproved absence": {"ps": "نه منل شوې غیرحاضري", "fa": "غیبت غیرموجه"},
+    "CONFIRMED": {"ps": "تایید شوی", "fa": "تأیید شده"},
 }
 
 

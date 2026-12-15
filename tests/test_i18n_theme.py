@@ -141,3 +141,35 @@ def test_translation_call_sites_use_known_keys():
                 if key not in i18n.TRANSLATIONS and key not in i18n.LANGUAGE_NAMES.values():
                     unknown.add(key)
     assert unknown == set(), f"UI uses keys missing from catalog: {sorted(unknown)}"
+
+
+def test_dynamic_ui_label_tables_use_known_keys():
+    """Keys passed to i18n.t() through label/action tables are also translated.
+
+    The literal-call check above cannot see values that are looked up through a
+    variable (e.g. MainWindow.ACTION_KEYS, STATUS_LABELS maps), so every static
+    string table consumed by the UI is verified here.
+    """
+    ui_dir = pathlib.Path(__file__).resolve().parents[1] / "app" / "ui"
+    unknown = set()
+
+    def check(value, where):
+        if isinstance(value, str) and value not in i18n.TRANSLATIONS \
+                and value not in i18n.LANGUAGE_NAMES.values():
+            unknown.add((where, value))
+
+    for path in ui_dir.glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                for stmt in node.body:
+                    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) \
+                            and stmt.target.id == "ACTION_KEYS":
+                        for key, _handler in ast.literal_eval(stmt.value):
+                            check(key, node.name)
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) \
+                    and node.targets[0].id.endswith("_LABELS"):
+                table = ast.literal_eval(node.value)
+                for value in (table.values() if isinstance(table, dict) else table):
+                    check(value, f"{path.name}:{node.targets[0].id}")
+    assert unknown == set(), f"dynamic UI labels missing from catalog: {sorted(unknown)}"

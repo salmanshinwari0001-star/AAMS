@@ -130,7 +130,7 @@ def test_translation_call_sites_use_known_keys():
     ui_dir = pathlib.Path(__file__).resolve().parents[1] / "app" / "ui"
     unknown = set()
     for path in ui_dir.glob("*.py"):
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "t" and isinstance(node.func.value, ast.Name)

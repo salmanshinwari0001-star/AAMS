@@ -17,7 +17,7 @@ python -m compileall app main.py
 - Python 3.10.9 نصب کړئ (د پروژې موخه).
 - که `pytest` کې د GUI ازموینې وځنډول شوې، `PySide6` سم نصب دی خو د Qt کتابتونونه نشته؛
   بیا `python requirements.py` بیا وړاندې کړئ.
-- د ازموینو پایله باید **61 passed** وي (په Windows کې GUI ازموینې هم پکې دي).
+- د ازموینو پایله باید **72 passed** وي (په Windows کې GUI ازموینې هم پکې دي).
 
 ## 2. د GUI بشپړه ازموینه (لاسي)
 

@@ -17,7 +17,7 @@ python -m compileall app main.py
 - Python 3.10.9 نصب کړئ (د پروژې موخه).
 - که `pytest` کې د GUI ازموینې وځنډول شوې، `PySide6` سم نصب دی خو د Qt کتابتونونه نشته؛
   بیا `python requirements.py` بیا وړاندې کړئ.
-- د ازموینو پایله باید **72 passed** وي (په Windows کې GUI ازموینې هم پکې دي).
+- د ازموینو پایله باید **105 passed** وي (په Windows کې GUI ازموینې هم پکې دي).
 
 ## 2. د GUI بشپړه ازموینه (لاسي)
 
@@ -92,3 +92,16 @@ python build_windows.py
 | خوندي کول | ژبه پښتو کړه، AMS بنده او بیا پیل کړه | پښتو لا هم فعاله ده (په `app_settings` کې ساتل شوې) |
 | Theme | «Theme: Light» بټن کلیک وکړه | توره (Dark) رنګونه پر ټولو کړکیو پلي کېږي؛ بیا کلیک = سپین |
 | Theme خوندي کول | توره رنګ وټاکه او AMS بیا پیل کړه | توره رنګ لا هم فعال دی |
+
+## ۸. د ښوونکو د مدیریت ازموینه
+
+| ازموینه | کړنه | تمه |
+|---|---|---|
+| ښوونکی ثبتول | Teachers → «Add teacher» → نوم + د شمولیت نېټه → Save | کوډ `TCH-0001`؛ په جدول کې ښکاري |
+| کمېشن کچه | Teacher profile → Commission rates → Add | د نېټې له مخې اغېزمنه کچه ثبتېږي |
+| دنده/تخصیص | Teacher assignments → teacher + offering + start → Assign teacher | که د وړاندیز ټول کمېشن له 100% واوړي، ردېږي |
+| حاضري | Teacher attendance → Record attendance / Request leave → Approve | د هرې نېټې لپاره یو ثبت؛ رخصتي Approved_Leave کوي |
+| معاش | Teacher salary → Calculate → Approve → Pay salary (partial/full) | DRAFT→APPROVED→PARTIALLY_PAID→PAID؛ closed period منع |
+| سمون/لغوه | Add adjustment → Approve؛ Void salary | Approved adjustments net بدلوي؛ void بې دلیله نه کېږي |
+| راپورونه | Teacher reports → Report → Run / Export CSV / Export PDF / Print | ارقام له اصلي معلوماتو؛ CSV او PDF جوړېږي |
+| ژباړه | د ښوونکو کړکۍ خلاصې وساتئ → ژبه بدله کړئ | ټولې کړکۍ سمدستي ژباړل کېږي |

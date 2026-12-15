@@ -41,6 +41,30 @@ FEE MANAGEMENT AVAILABLE
 * Fees use Decimal/Numeric storage. An unallocated part of a received payment is
   retained as a payment record but a credit/refund policy is not yet implemented.
 
+TEACHER MANAGEMENT AVAILABLE
+----------------------------
+* Teacher registration with generated TCH-NNNN codes, full profile (contacts,
+  emergency contact, education, employment type, notes), search and soft
+  activate/deactivate. Every change is audited.
+* Effective-dated commission rates per teacher (default rate history) and an
+  optional per-offering override. Multiple teachers may work on one offering;
+  the active commission total for an offering must stay within 100%.
+* Qualifications (title, institution, field, level, years, grade, certificate
+  number) and document uploads stored under `teachers/documents`, with size/type
+  limits, hashes and removal.
+* Teacher attendance (one record per teacher and date) and leave requests
+  (request -> approve/reject or cancel while pending). Approved leave marks
+  uncovered days as APPROVED_LEAVE; attendance never changes commission
+  automatically.
+* Monthly commission salary from actually received fees (non-void payment
+  allocations, net of paid refunds) with traceable commission lines, refund
+  adjustment lines, a DRAFT -> APPROVED -> PARTIALLY_PAID -> PAID (or VOID)
+  lifecycle, bonuses/deductions/corrections/reversals, partial salary payments
+  from a cash/bank account, payment reversal and immutable database guards.
+* Twelve live reports (directory, profile, assignments, rates, attendance,
+  leaves, monthly commission, salary register, payments, outstanding salaries,
+  qualifications/documents, payroll summary) with CSV, PDF and print output.
+
 WINDOWS BUILD AND SMOKE TEST
 ----------------------------
 On Windows 10/11, in the activated Python 3.10 venv:

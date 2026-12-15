@@ -245,7 +245,13 @@ class CashMovement(Base):
 
 class TeacherSalary(Base):
     __tablename__ = "teacher_salaries"
-    __table_args__ = (CheckConstraint("commission_basis_points BETWEEN 0 AND 10000", name="ck_salary_rate"), CheckConstraint("gross_commission_minor >= 0 AND fine_minor >= 0 AND net_salary_minor >= 0", name="ck_salary_amounts"), CheckConstraint("status IN ('DRAFT','APPROVED','VOID')", name="ck_salary_status"), UniqueConstraint("teacher_id", "period_id", name="uq_salary_teacher_period"))
+    __table_args__ = (
+        CheckConstraint("commission_basis_points BETWEEN 0 AND 10000", name="ck_salary_rate"),
+        CheckConstraint("gross_commission_minor >= 0 AND fine_minor >= 0 AND net_salary_minor >= 0", name="ck_salary_amounts"),
+        CheckConstraint("status IN ('DRAFT','APPROVED','PARTIALLY_PAID','PAID','VOID')", name="ck_salary_status"),
+        UniqueConstraint("teacher_id", "period_id", name="uq_salary_teacher_period"),
+        Index("ix_salary_period_status", "period_id", "status"),
+    )
     salary_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     teacher_id: Mapped[int] = mapped_column(ForeignKey("teachers.teacher_id", ondelete="RESTRICT"), nullable=False)
     period_id: Mapped[int] = mapped_column(ForeignKey("financial_periods.period_id", ondelete="RESTRICT"), nullable=False)
@@ -254,15 +260,83 @@ class TeacherSalary(Base):
     fine_minor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     adjustment_minor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     net_salary_minor: Mapped[int] = mapped_column(Integer, nullable=False)
-    status: Mapped[str] = mapped_column(String(10), nullable=False, default="DRAFT")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="DRAFT")
     calculated_at: Mapped[str] = mapped_column(String, nullable=False)
+    approved_by_admin_id: Mapped[int | None] = mapped_column(ForeignKey("administrator_accounts.admin_id", ondelete="RESTRICT"))
+    approved_at: Mapped[str | None] = mapped_column(String)
+    # Explicit void evidence (approved/paid salaries are never deleted or silently overwritten).
+    void_reason: Mapped[str | None] = mapped_column(Text)
+    voided_at: Mapped[str | None] = mapped_column(String)
+    voided_by: Mapped[str | None] = mapped_column(String(120))
+
+
+class TeacherSalaryLine(Base):
+    """Traceable commission source line for a calculated salary.
+
+    One row per fee payment allocation (or paid refund allocation) attributed to
+    the teacher for the salary period, snapshotting the received base, the
+    effective commission rate and the resulting commission in pul.
+    """
+    __tablename__ = "teacher_salary_lines"
+    __table_args__ = (
+        CheckConstraint("line_type IN ('FEE_RECEIVED','REFUND_ADJUSTMENT')", name="ck_salary_line_type"),
+        CheckConstraint("commission_base_minor >= 0", name="ck_salary_line_base"),
+        CheckConstraint("rate_bps BETWEEN 0 AND 10000", name="ck_salary_line_rate"),
+        CheckConstraint("(line_type='FEE_RECEIVED' AND refund_allocation_id IS NULL) OR (line_type='REFUND_ADJUSTMENT' AND refund_allocation_id IS NOT NULL)", name="ck_salary_line_refund_shape"),
+        Index("uq_salary_line_payment_allocation", "salary_id", "payment_id", "payment_allocation_id", unique=True, sqlite_where=text("refund_allocation_id IS NULL")),
+        Index("uq_salary_line_refund_allocation", "salary_id", "refund_allocation_id", unique=True, sqlite_where=text("refund_allocation_id IS NOT NULL")),
+        Index("ix_salary_lines_salary", "salary_id"),
+        Index("ix_salary_lines_teacher", "teacher_id"),
+    )
+    line_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    salary_id: Mapped[int] = mapped_column(ForeignKey("teacher_salaries.salary_id", ondelete="RESTRICT"), nullable=False)
+    teacher_id: Mapped[int] = mapped_column(ForeignKey("teachers.teacher_id", ondelete="RESTRICT"), nullable=False)
+    line_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    offering_id: Mapped[int | None] = mapped_column(ForeignKey("class_offerings.class_id", ondelete="RESTRICT"))
+    enrollment_id: Mapped[int | None] = mapped_column(ForeignKey("student_enrollments.enrollment_id", ondelete="RESTRICT"))
+    payment_id: Mapped[int] = mapped_column(ForeignKey("payments.id", ondelete="RESTRICT"), nullable=False)
+    payment_receipt_no: Mapped[str] = mapped_column(String(40), nullable=False)
+    payment_allocation_id: Mapped[int] = mapped_column(ForeignKey("payment_allocations.id", ondelete="RESTRICT"), nullable=False)
+    refund_id: Mapped[int | None] = mapped_column(ForeignKey("fee_refunds.refund_id", ondelete="RESTRICT"))
+    refund_allocation_id: Mapped[int | None] = mapped_column(ForeignKey("refund_allocations.refund_allocation_id", ondelete="RESTRICT"))
+    monthly_fee_charge_id: Mapped[int] = mapped_column(ForeignKey("monthly_fee_charges.id", ondelete="RESTRICT"), nullable=False)
+    teacher_assignment_id: Mapped[int | None] = mapped_column(ForeignKey("offering_teacher_assignments.assignment_id", ondelete="RESTRICT"))
+    transaction_at: Mapped[str] = mapped_column(String, nullable=False)
+    commission_base_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    rate_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    commission_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class TeacherSalaryAdjustment(Base):
+    """Signed salary adjustment; approved salaries are never overwritten."""
+    __tablename__ = "teacher_salary_adjustments"
+    __table_args__ = (
+        CheckConstraint("amount_minor <> 0", name="ck_salary_adjustment_amount"),
+        CheckConstraint("length(trim(reason)) > 0", name="ck_salary_adjustment_reason"),
+        CheckConstraint("status IN ('PENDING','APPROVED','REJECTED')", name="ck_salary_adjustment_status"),
+        CheckConstraint("adjustment_type IN ('BONUS','DEDUCTION','CORRECTION','REVERSAL')", name="ck_salary_adjustment_type"),
+        Index("ix_salary_adjustments_salary", "salary_id"),
+    )
+    adjustment_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    salary_id: Mapped[int] = mapped_column(ForeignKey("teacher_salaries.salary_id", ondelete="RESTRICT"), nullable=False)
+    adjustment_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="PENDING")
+    requested_at: Mapped[str] = mapped_column(String, nullable=False)
+    requested_by: Mapped[str | None] = mapped_column(String(120))
     approved_by_admin_id: Mapped[int | None] = mapped_column(ForeignKey("administrator_accounts.admin_id", ondelete="RESTRICT"))
     approved_at: Mapped[str | None] = mapped_column(String)
 
 
 class SalaryPayment(Base):
     __tablename__ = "salary_payments"
-    __table_args__ = (CheckConstraint("amount_minor > 0", name="ck_salary_payment_amount"), CheckConstraint("status IN ('CONFIRMED','VOID')", name="ck_salary_payment_status"), Index("ix_salary_payment_salary", "salary_id"))
+    __table_args__ = (
+        CheckConstraint("amount_minor > 0", name="ck_salary_payment_amount"),
+        CheckConstraint("status IN ('CONFIRMED','VOID')", name="ck_salary_payment_status"),
+        Index("ix_salary_payment_salary", "salary_id"),
+    )
     salary_payment_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     salary_id: Mapped[int] = mapped_column(ForeignKey("teacher_salaries.salary_id", ondelete="RESTRICT"), nullable=False)
     account_id: Mapped[int] = mapped_column(ForeignKey("financial_accounts.account_id", ondelete="RESTRICT"), nullable=False)
@@ -272,6 +346,10 @@ class SalaryPayment(Base):
     payment_method: Mapped[str] = mapped_column(String(20), nullable=False)
     status: Mapped[str] = mapped_column(String(10), nullable=False, default="CONFIRMED")
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+    # Reversal keeps the original payment row and records who/when/why.
+    void_reason: Mapped[str | None] = mapped_column(Text)
+    voided_at: Mapped[str | None] = mapped_column(String)
+    voided_by: Mapped[str | None] = mapped_column(String(120))
 
 
 class FinancialClose(Base):

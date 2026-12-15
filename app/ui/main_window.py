@@ -51,6 +51,12 @@ from app.ui.finance_window import FinanceWindow
 from app.ui.monthly_close_window import MonthlyCloseWindow
 from app.ui.program_course_window import ProgramCourseWindow
 from app.ui.relations_window import RelationsWindow
+from app.ui.teacher_assignment_window import TeacherAssignmentWindow
+from app.ui.teacher_attendance_window import TeacherAttendanceWindow
+from app.ui.teacher_profile_window import TeacherProfileWindow
+from app.ui.teacher_registration_window import TeacherRegistrationWindow
+from app.ui.teacher_reports_window import TeacherReportsWindow
+from app.ui.teacher_salary_window import TeacherSalaryWindow
 
 
 class StudentForm(QDialog):
@@ -251,6 +257,12 @@ class MainWindow(QMainWindow):
         ("Programs / Courses", "open_program_courses"),
         ("Center Financial Overview", "open_finance"),
         ("Monthly closing", "open_monthly_close"),
+        ("Teachers", "open_teachers"),
+        ("Teacher profile", "open_teacher_profile"),
+        ("Teacher assignments", "open_teacher_assignments"),
+        ("Teacher attendance", "open_teacher_attendance"),
+        ("Teacher salary", "open_teacher_salary"),
+        ("Teacher reports", "open_teacher_reports"),
         ("Backup / restore", "backup_restore"),
     ]
     TABLE_HEADER_KEYS: ClassVar[list[str]] = [
@@ -323,7 +335,10 @@ class MainWindow(QMainWindow):
         i18n.apply_language(QApplication.instance())
         self.retranslate()
         for attr in ("relations_window", "fee_window", "finance_window",
-                     "program_course_window", "monthly_close_window"):
+                     "program_course_window", "monthly_close_window",
+                     "teacher_registration_window", "teacher_profile_window",
+                     "teacher_assignment_window", "teacher_attendance_window",
+                     "teacher_salary_window", "teacher_reports_window"):
             window = getattr(self, attr, None)
             if window is not None and hasattr(window, "retranslate"):
                 window.retranslate()
@@ -501,6 +516,30 @@ class MainWindow(QMainWindow):
     def open_program_courses(self):
         self.program_course_window = ProgramCourseWindow(self)
         self.program_course_window.show()
+
+    def open_teachers(self):
+        self.teacher_registration_window = TeacherRegistrationWindow(self)
+        self.teacher_registration_window.show()
+
+    def open_teacher_profile(self):
+        self.teacher_profile_window = TeacherProfileWindow(self)
+        self.teacher_profile_window.show()
+
+    def open_teacher_assignments(self):
+        self.teacher_assignment_window = TeacherAssignmentWindow(self)
+        self.teacher_assignment_window.show()
+
+    def open_teacher_attendance(self):
+        self.teacher_attendance_window = TeacherAttendanceWindow(self)
+        self.teacher_attendance_window.show()
+
+    def open_teacher_salary(self):
+        self.teacher_salary_window = TeacherSalaryWindow(self)
+        self.teacher_salary_window.show()
+
+    def open_teacher_reports(self):
+        self.teacher_reports_window = TeacherReportsWindow(self)
+        self.teacher_reports_window.show()
 
 
 def run():

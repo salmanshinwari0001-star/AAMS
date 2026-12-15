@@ -235,6 +235,96 @@ def install_financial_guards(connection) -> None:
                       OR date(c.due_date) BETWEEN p.period_start AND p.period_end)
             WHERE c.id = NEW.monthly_fee_charge_id)
         BEGIN SELECT RAISE(ABORT, 'financial period is closed'); END""")
+    install_teacher_payroll_guards(connection)
+
+
+def install_teacher_payroll_guards(connection) -> None:
+    """Database-level protection for teacher commission, salary and payments.
+
+    Approved/paid salaries are never overwritten or deleted; status changes
+    follow an explicit lifecycle; salary lines are an immutable snapshot;
+    payment reversals keep the original row marked VOID; commission rate
+    history is append-only (only the open-ended effective_to may be closed).
+    """
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_teacher_salary_no_overwrite
+        BEFORE UPDATE ON teacher_salaries
+        WHEN OLD.status <> 'DRAFT' AND (
+            NEW.teacher_id <> OLD.teacher_id OR NEW.period_id <> OLD.period_id
+            OR NEW.commission_basis_points <> OLD.commission_basis_points
+            OR NEW.gross_commission_minor <> OLD.gross_commission_minor
+            OR NEW.fine_minor <> OLD.fine_minor
+            OR NEW.calculated_at <> OLD.calculated_at)
+        BEGIN SELECT RAISE(ABORT, 'approved salary figures are immutable; use an adjustment'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_teacher_salary_net_consistent
+        BEFORE UPDATE ON teacher_salaries
+        WHEN OLD.status <> 'DRAFT' AND (
+            NEW.net_salary_minor <> MAX(0, NEW.gross_commission_minor - NEW.fine_minor + NEW.adjustment_minor)
+            OR NEW.adjustment_minor <> COALESCE((SELECT SUM(amount_minor) FROM teacher_salary_adjustments
+                WHERE salary_id = NEW.salary_id AND status = 'APPROVED'), 0))
+        BEGIN SELECT RAISE(ABORT, 'salary net must equal gross minus fine plus approved adjustments'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_teacher_salary_status_flow
+        BEFORE UPDATE OF status ON teacher_salaries
+        WHEN OLD.status <> NEW.status AND NOT (
+             (OLD.status='DRAFT' AND NEW.status IN ('APPROVED','VOID'))
+          OR (OLD.status='APPROVED' AND NEW.status IN ('PARTIALLY_PAID','PAID','VOID'))
+          OR (OLD.status='PARTIALLY_PAID' AND NEW.status IN ('APPROVED','PAID','VOID'))
+          OR (OLD.status='PAID' AND NEW.status IN ('APPROVED','PARTIALLY_PAID')))
+        BEGIN SELECT RAISE(ABORT, 'invalid salary status transition'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_teacher_salary_void_reason
+        BEFORE UPDATE OF status ON teacher_salaries
+        WHEN NEW.status = 'VOID' AND (NEW.void_reason IS NULL OR length(trim(NEW.void_reason)) = 0)
+        BEGIN SELECT RAISE(ABORT, 'voiding a salary requires a documented reason'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_teacher_salary_no_delete
+        BEFORE DELETE ON teacher_salaries
+        WHEN OLD.status <> 'DRAFT'
+        BEGIN SELECT RAISE(ABORT, 'approved salaries cannot be deleted; void them with a reason'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_teacher_salary_line_no_update
+        BEFORE UPDATE ON teacher_salary_lines
+        BEGIN SELECT RAISE(ABORT, 'salary commission lines are immutable'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_teacher_salary_line_no_delete
+        BEFORE DELETE ON teacher_salary_lines
+        WHEN (SELECT status FROM teacher_salaries WHERE salary_id = OLD.salary_id) <> 'DRAFT'
+        BEGIN SELECT RAISE(ABORT, 'approved salary lines are immutable'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_teacher_salary_line_no_insert
+        BEFORE INSERT ON teacher_salary_lines
+        WHEN (SELECT status FROM teacher_salaries WHERE salary_id = NEW.salary_id) IS NOT 'DRAFT'
+        BEGIN SELECT RAISE(ABORT, 'salary lines can only be added to a draft salary'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_salary_adjustment_no_delete
+        BEFORE DELETE ON teacher_salary_adjustments
+        BEGIN SELECT RAISE(ABORT, 'salary adjustments cannot be deleted'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_salary_adjustment_locked
+        BEFORE UPDATE ON teacher_salary_adjustments
+        WHEN OLD.status <> 'PENDING'
+        BEGIN SELECT RAISE(ABORT, 'decided salary adjustments are immutable'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_salary_payment_no_delete
+        BEFORE DELETE ON salary_payments
+        BEGIN SELECT RAISE(ABORT, 'salary payments cannot be deleted; reverse them instead'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_salary_payment_no_unvoid
+        BEFORE UPDATE OF status ON salary_payments
+        WHEN OLD.status = 'VOID' AND NEW.status = 'CONFIRMED'
+        BEGIN SELECT RAISE(ABORT, 'reversed salary payments cannot be reactivated'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_salary_payment_figures_immutable
+        BEFORE UPDATE ON salary_payments
+        WHEN NEW.salary_id <> OLD.salary_id OR NEW.account_id <> OLD.account_id
+            OR NEW.receipt_no <> OLD.receipt_no OR NEW.amount_minor <> OLD.amount_minor
+            OR NEW.paid_at <> OLD.paid_at OR NEW.payment_method <> OLD.payment_method
+        BEGIN SELECT RAISE(ABORT, 'salary payment details are immutable; reverse and re-pay instead'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_salary_payment_void_reason
+        BEFORE UPDATE OF status ON salary_payments
+        WHEN NEW.status = 'VOID' AND (NEW.void_reason IS NULL OR length(trim(NEW.void_reason)) = 0)
+        BEGIN SELECT RAISE(ABORT, 'reversing a salary payment requires a documented reason'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_commission_rate_no_delete
+        BEFORE DELETE ON teacher_commission_rates
+        BEGIN SELECT RAISE(ABORT, 'commission rate history cannot be deleted'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_commission_rate_no_rewrite
+        BEFORE UPDATE ON teacher_commission_rates
+        WHEN NEW.teacher_id <> OLD.teacher_id
+            OR NEW.commission_basis_points <> OLD.commission_basis_points
+            OR NEW.effective_from <> OLD.effective_from
+            OR NEW.created_at <> OLD.created_at
+            OR NEW.created_by <> OLD.created_by
+            OR (OLD.effective_to IS NOT NULL AND NEW.effective_to IS NOT OLD.effective_to)
+        BEGIN SELECT RAISE(ABORT, 'commission rate history is append-only'); END""")
 
 
 def initialize_database() -> None:

@@ -44,17 +44,32 @@ def gui_modules(monkeypatch):
         monthly_close_window,
         program_course_window,
         relations_window,
+        teacher_assignment_window,
+        teacher_attendance_window,
+        teacher_profile_window,
+        teacher_registration_window,
+        teacher_reports_window,
+        teacher_salary_window,
     )
 
     factory = finance_service.SessionLocal
     for module in (fee_window, finance_window, main_window, monthly_close_window,
-                   program_course_window, relations_window, administrator_service):
+                   program_course_window, relations_window, administrator_service,
+                   teacher_assignment_window, teacher_attendance_window,
+                   teacher_profile_window, teacher_registration_window,
+                   teacher_reports_window, teacher_salary_window):
         if hasattr(module, "SessionLocal"):
             monkeypatch.setattr(module, "SessionLocal", factory)
     return {
         "main_window": main_window, "fee_window": fee_window, "finance_window": finance_window,
         "monthly_close_window": monthly_close_window, "program_course_window": program_course_window,
         "relations_window": relations_window,
+        "teacher_assignment_window": teacher_assignment_window,
+        "teacher_attendance_window": teacher_attendance_window,
+        "teacher_profile_window": teacher_profile_window,
+        "teacher_registration_window": teacher_registration_window,
+        "teacher_reports_window": teacher_reports_window,
+        "teacher_salary_window": teacher_salary_window,
     }
 
 
@@ -113,7 +128,10 @@ def test_main_window_opens_all_child_windows(qapp, gui_modules):
     main_window = gui_modules["main_window"]
     window = main_window.MainWindow()
     window.show()
-    for opener in ("open_relations", "open_fees", "open_finance", "open_program_courses", "open_monthly_close"):
+    for opener in ("open_relations", "open_fees", "open_finance", "open_program_courses",
+                   "open_monthly_close", "open_teachers", "open_teacher_profile",
+                   "open_teacher_assignments", "open_teacher_attendance",
+                   "open_teacher_salary", "open_teacher_reports"):
         getattr(window, opener)()
     qapp.processEvents()
     assert window.relations_window.windowTitle() == "Guardians and courses"
@@ -121,6 +139,12 @@ def test_main_window_opens_all_child_windows(qapp, gui_modules):
     assert window.finance_window.windowTitle() == "Center Financial Overview"
     assert "Offerings" in window.program_course_window.windowTitle()
     assert "Monthly Financial Closing" in window.monthly_close_window.windowTitle()
+    assert window.teacher_registration_window.windowTitle() == "Teacher registration"
+    assert window.teacher_profile_window.windowTitle() == "Teacher profile"
+    assert window.teacher_assignment_window.windowTitle() == "Teacher course assignments"
+    assert window.teacher_attendance_window.windowTitle() == "Teacher attendance and leaves"
+    assert window.teacher_salary_window.windowTitle() == "Teacher salary"
+    assert window.teacher_reports_window.windowTitle() == "Teacher reports"
     window.close()
 
 
@@ -306,6 +330,69 @@ def test_language_button_repaints_open_child_windows(qapp, gui_modules):
     for child in (window.fee_window, window.finance_window, window.monthly_close_window):
         child.close()
     i18n.set_language("en")
+    window.close()
+
+
+def test_teacher_windows_open_register_and_retranslate(qapp, gui_modules):
+    """Teacher windows load real data, list teachers and follow language changes."""
+    from app import course_service as cs
+    from app import i18n
+    from app import teacher_service as ts
+
+    i18n.set_language("en")
+    category = cs.create_program_category("GUITCAT", "GUI Teacher Category")
+    program = cs.create_program("GUITPRG", "GUI Teacher Program", category)
+    course = cs.create_course(program, "GUITCRS", "GUI Teacher Course")
+    level = cs.create_level(course, "GUI Level", 1)
+    shift = cs.create_shift("GUI Shift")
+    term = cs.create_term("GUI Term", "2026-01-01", "2026-12-31")
+    offering = cs.create_offering(course, level, shift, term, "GUITCLS", "A", "B1",
+                                  "2026-01-01", "2026-12-31")
+    teacher_id, _ = ts.create_teacher({"first_name": "Gui", "last_name": "Teacher",
+                                       "joining_date": "2026-01-01", "commission_percent": "25"})
+    ts.assign_teacher(offering, teacher_id, "2026-01-01", commission_percent="30")
+
+    main_window = gui_modules["main_window"]
+    window = main_window.MainWindow()
+    window.show()
+    for opener in ("open_teachers", "open_teacher_profile", "open_teacher_assignments",
+                   "open_teacher_attendance", "open_teacher_salary", "open_teacher_reports"):
+        getattr(window, opener)()
+    qapp.processEvents()
+    assert window.teacher_registration_window.table.rowCount() == 1
+    assert window.teacher_attendance_window.teacher_filter.count() == 2  # All + one teacher
+    assert window.teacher_salary_window.teacher_combo.count() == 2
+    assert window.teacher_reports_window.report_combo.count() == 12
+    # Profile loads every tab for the selected teacher.
+    profile = window.teacher_profile_window
+    profile.teacher_id = teacher_id
+    profile.refresh()
+    assert profile.assign_table.rowCount() == 1
+    assert profile.rate_table.rowCount() == 1
+    assert profile.qual_table.rowCount() == 0
+    # A report runs and reports its row count.
+    reports_window = window.teacher_reports_window
+    reports_window.report_combo.setCurrentIndex(0)
+    reports_window.run_report()
+    data_rows = len(reports_window.current_report["rows"])
+    assert data_rows >= 1
+    assert reports_window.table.rowCount() >= data_rows
+    assert f"{data_rows} rows" in reports_window.status_label.text()
+    # Language switch retranslates every open teacher window.
+    window.switch_language("ps")
+    qapp.processEvents()
+    assert window.teacher_registration_window.windowTitle() == "د ښوونکي ثبت"
+    assert window.teacher_salary_window.windowTitle() == "د ښوونکي معاش"
+    window.switch_language("fa")
+    qapp.processEvents()
+    assert window.teacher_registration_window.windowTitle() == "ثبت معلم"
+    window.switch_language("en")
+    qapp.processEvents()
+    assert window.teacher_registration_window.windowTitle() == "Teacher registration"
+    for child in (window.teacher_registration_window, window.teacher_profile_window,
+                  window.teacher_assignment_window, window.teacher_attendance_window,
+                  window.teacher_salary_window, window.teacher_reports_window):
+        child.close()
     window.close()
 
 

@@ -35,8 +35,11 @@ def isolated_database(monkeypatch):
         fee_assignment_service,
         fee_service,
         finance_service,
+        payroll_service,
         photo_service,
         student_relations,
+        teacher_reports,
+        teacher_service,
     )
     monkeypatch.setattr(database, "SessionLocal", factory)
     monkeypatch.setattr(administrator_service, "SessionLocal", factory)
@@ -46,5 +49,8 @@ def isolated_database(monkeypatch):
     monkeypatch.setattr(finance_service,"SessionLocal",factory)
     monkeypatch.setattr(fee_assignment_service,"SessionLocal",factory)
     monkeypatch.setattr(course_service,"SessionLocal",factory)
+    monkeypatch.setattr(teacher_service,"SessionLocal",factory)
+    monkeypatch.setattr(payroll_service,"SessionLocal",factory)
+    monkeypatch.setattr(teacher_reports,"SessionLocal",factory)
     yield
     engine.dispose()

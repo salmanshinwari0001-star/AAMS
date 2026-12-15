@@ -40,6 +40,8 @@ class Teacher(Base):
     __table_args__ = (
         CheckConstraint("status IN ('Active','Inactive')", name="ck_teacher_status"),
         CheckConstraint("commission_basis_points IS NULL OR commission_basis_points BETWEEN 0 AND 10000", name="ck_teacher_commission_rate"),
+        CheckConstraint("gender IS NULL OR gender IN ('Male','Female','Other')", name="ck_teacher_gender"),
+        CheckConstraint("employment_type IS NULL OR employment_type IN ('FULL_TIME','PART_TIME','CONTRACT','VOLUNTEER')", name="ck_teacher_employment_type"),
         Index("ix_teachers_name", "first_name", "father_name"),
         Index("ix_teachers_phone", "phone"),
     )
@@ -56,6 +58,108 @@ class Teacher(Base):
     commission_basis_points: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    # Extended profile fields added by schema migration 9 (all optional).
+    gender: Mapped[str | None] = mapped_column(String(20))
+    date_of_birth: Mapped[str | None] = mapped_column(String(10))
+    email: Mapped[str | None] = mapped_column(String(254))
+    national_id: Mapped[str | None] = mapped_column(String(40))
+    province: Mapped[str | None] = mapped_column(String(100))
+    district: Mapped[str | None] = mapped_column(String(100))
+    education_level: Mapped[str | None] = mapped_column(String(100))
+    employment_type: Mapped[str | None] = mapped_column(String(20))
+    emergency_contact_name: Mapped[str | None] = mapped_column(String(120))
+    emergency_contact_phone: Mapped[str | None] = mapped_column(String(40))
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+class TeacherCommissionRate(Base):
+    """Effective-dated history of a teacher's default commission percentage."""
+    __tablename__ = "teacher_commission_rates"
+    __table_args__ = (
+        CheckConstraint("commission_basis_points BETWEEN 0 AND 10000", name="ck_commission_rate_bps"),
+        CheckConstraint("effective_to IS NULL OR effective_to >= effective_from", name="ck_commission_rate_dates"),
+        CheckConstraint("length(trim(created_by)) > 0", name="ck_commission_rate_created_by"),
+        UniqueConstraint("teacher_id", "effective_from", name="uq_teacher_commission_rate_start"),
+        Index("ix_teacher_commission_rate_teacher", "teacher_id", "effective_from"),
+    )
+    rate_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    teacher_id: Mapped[int] = mapped_column(ForeignKey("teachers.teacher_id", ondelete="RESTRICT"), nullable=False)
+    commission_basis_points: Mapped[int] = mapped_column(Integer, nullable=False)
+    effective_from: Mapped[str] = mapped_column(String(10), nullable=False)
+    effective_to: Mapped[str | None] = mapped_column(String(10))
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(120), nullable=False)
+
+
+class TeacherQualification(Base):
+    __tablename__ = "teacher_qualifications"
+    __table_args__ = (
+        CheckConstraint("length(trim(title)) > 0", name="ck_teacher_qualification_title"),
+        CheckConstraint("start_year IS NULL OR start_year BETWEEN 1900 AND 2100", name="ck_teacher_qualification_start_year"),
+        CheckConstraint("end_year IS NULL OR end_year BETWEEN 1900 AND 2100", name="ck_teacher_qualification_end_year"),
+        CheckConstraint("start_year IS NULL OR end_year IS NULL OR end_year >= start_year", name="ck_teacher_qualification_years"),
+        Index("ix_teacher_qualifications_teacher", "teacher_id"),
+    )
+    qualification_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    teacher_id: Mapped[int] = mapped_column(ForeignKey("teachers.teacher_id", ondelete="RESTRICT"), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    institution: Mapped[str | None] = mapped_column(String(200))
+    field_of_study: Mapped[str | None] = mapped_column(String(200))
+    level: Mapped[str | None] = mapped_column(String(80))
+    start_year: Mapped[int | None] = mapped_column(Integer)
+    end_year: Mapped[int | None] = mapped_column(Integer)
+    grade: Mapped[str | None] = mapped_column(String(40))
+    certificate_no: Mapped[str | None] = mapped_column(String(80))
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class TeacherDocument(Base):
+    __tablename__ = "teacher_documents"
+    __table_args__ = (
+        CheckConstraint("document_type IN ('NATIONAL_ID','EDUCATION','CONTRACT','CERTIFICATE','RESUME','OTHER')", name="ck_teacher_document_type"),
+        CheckConstraint("length(trim(title)) > 0", name="ck_teacher_document_title"),
+        CheckConstraint("size_bytes IS NULL OR size_bytes >= 0", name="ck_teacher_document_size"),
+        Index("ix_teacher_documents_teacher", "teacher_id"),
+    )
+    document_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    teacher_id: Mapped[int] = mapped_column(ForeignKey("teachers.teacher_id", ondelete="RESTRICT"), nullable=False)
+    document_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    file_path: Mapped[str] = mapped_column(Text, nullable=False)
+    original_name: Mapped[str | None] = mapped_column(String(255))
+    mime_type: Mapped[str | None] = mapped_column(String(100))
+    size_bytes: Mapped[int | None] = mapped_column(Integer)
+    file_hash: Mapped[str | None] = mapped_column(String(64))
+    uploaded_at: Mapped[str] = mapped_column(String, nullable=False)
+    uploaded_by: Mapped[str | None] = mapped_column(String(120))
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+class TeacherLeave(Base):
+    __tablename__ = "teacher_leaves"
+    __table_args__ = (
+        CheckConstraint("leave_type IN ('ANNUAL','SICK','EMERGENCY','UNPAID','OTHER')", name="ck_teacher_leave_type"),
+        CheckConstraint("end_date >= start_date", name="ck_teacher_leave_dates"),
+        CheckConstraint("status IN ('PENDING','APPROVED','REJECTED','CANCELLED')", name="ck_teacher_leave_status"),
+        CheckConstraint("length(trim(reason)) > 0", name="ck_teacher_leave_reason"),
+        Index("ix_teacher_leaves_teacher", "teacher_id", "start_date"),
+        Index("ix_teacher_leaves_status", "status"),
+    )
+    leave_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    teacher_id: Mapped[int] = mapped_column(ForeignKey("teachers.teacher_id", ondelete="RESTRICT"), nullable=False)
+    leave_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    start_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    end_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="PENDING")
+    requested_at: Mapped[str] = mapped_column(String, nullable=False)
+    requested_by: Mapped[str | None] = mapped_column(String(120))
+    decided_at: Mapped[str | None] = mapped_column(String)
+    decided_by: Mapped[str | None] = mapped_column(String(120))
+    decision_note: Mapped[str | None] = mapped_column(Text)
 
 
 class ProgramCategory(Base):
@@ -188,6 +292,10 @@ class OfferingTeacherAssignment(Base):
         CheckConstraint("valid_to IS NULL OR valid_to >= valid_from", name="ck_offering_teacher_dates"),
         CheckConstraint("status IN ('Active','Inactive')", name="ck_offering_teacher_status"),
         CheckConstraint("length(trim(confirmed_by)) > 0", name="ck_offering_teacher_confirmed_by"),
+        CheckConstraint(
+            "commission_basis_points IS NULL OR commission_basis_points BETWEEN 0 AND 10000",
+            name="ck_offering_teacher_commission_override",
+        ),
         UniqueConstraint("offering_id", "teacher_id", "valid_from", name="uq_offering_teacher_assignment_start"),
         Index("ix_offering_teacher_teacher_dates", "teacher_id", "valid_from", "valid_to"),
         Index("ix_offering_teacher_offering", "offering_id", "status"),
@@ -201,6 +309,9 @@ class OfferingTeacherAssignment(Base):
     confirmed_at: Mapped[str] = mapped_column(String, nullable=False)
     confirmed_by: Mapped[str] = mapped_column(String(100), nullable=False)
     override_reason: Mapped[str | None] = mapped_column(Text)
+    # Per-assignment commission override in basis points (0..10000); NULL uses
+    # the teacher's effective default rate for the transaction date.
+    commission_basis_points: Mapped[int | None] = mapped_column(Integer)
 
 
 class OfferingFeePlan(Base):

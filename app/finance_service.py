@@ -14,13 +14,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app.academic_models import (
-    Administrator,
-    AttendancePolicy,
-    Teacher,
-    TeacherAssignment,
-    TeacherAttendance,
-)
+from app.academic_models import Administrator
 from app.administrator_service import authenticate_administrator
 from app.database import SessionLocal
 from app.fee_models import Payment, PaymentAllocation
@@ -224,36 +218,15 @@ def record_fee_payment_movement(payment_id: int, account_id: int, actor: str | N
 
 
 def approve_teacher_salary(salary_id: int, admin_id: int, actor: str | None = None) -> None:
-    with SessionLocal.begin() as db:
-        salary = db.get(TeacherSalary, salary_id)
-        period = db.get(FinancialPeriod, salary.period_id) if salary else None
-        if not salary or salary.status != "DRAFT" or not period or period.status == "CLOSED" or not db.get(Administrator, admin_id):
-            raise FinanceError("Draft salary in an open period and a valid administrator are required.")
-        salary.status = "APPROVED"
-        salary.approved_by_admin_id = admin_id
-        salary.approved_at = _now()
-        _audit(db, "APPROVE_TEACHER_SALARY", "teacher_salaries", salary_id, actor)
+    """Approve a draft salary (delegates to the teacher payroll service)."""
+    from app import payroll_service
+    payroll_service.approve_salary(salary_id, admin_id, actor)
 
 
 def pay_teacher_salary(salary_id: int, account_id: int, amount, paid_at: str, method: str, receipt_no: str, actor: str | None = None) -> int:
-    value = _money(amount)
-    try: when = datetime.fromisoformat(paid_at)
-    except ValueError as exc: raise FinanceError("Salary payment timestamp must be ISO format.") from exc
-    with SessionLocal.begin() as db:
-        _check_open_period(db, when.isoformat())
-        salary, account = db.get(TeacherSalary, salary_id), db.get(FinancialAccount, account_id)
-        if not salary or salary.status != "APPROVED" or not account or not account.is_active:
-            raise FinanceError("Approved salary and active payout account are required.")
-        paid = db.scalar(select(func.coalesce(func.sum(SalaryPayment.amount_minor), 0)).where(SalaryPayment.salary_id == salary_id, SalaryPayment.status == "CONFIRMED")) or 0
-        if paid + value > salary.net_salary_minor:
-            raise FinanceError("Salary payment exceeds the outstanding approved amount.")
-        _ensure_funds(db, account, when.isoformat(), value)
-        row = SalaryPayment(salary_id=salary_id, account_id=account_id, receipt_no=receipt_no.strip(),
-                            amount_minor=value, paid_at=when.isoformat(), payment_method=method, status="CONFIRMED", created_at=_now())
-        db.add(row); db.flush()
-        _movement(db, account_id, when.isoformat(), "OUT", value, "SALARY_PAYMENT", row.salary_payment_id)
-        _audit(db, "PAY_TEACHER_SALARY", "salary_payments", row.salary_payment_id, actor)
-        return row.salary_payment_id
+    """Pay part or all of an approved salary from a cash/bank account."""
+    from app import payroll_service
+    return payroll_service.record_salary_payment(salary_id, account_id, amount, paid_at, method, receipt_no, actor)
 
 
 def transfer_between_accounts(from_account_id: int, to_account_id: int, amount, occurred_at: str, actor: str | None = None) -> str:
@@ -342,72 +315,16 @@ def approve_refund(refund_id: int, account_id: int, admin_id: int, paid_at: str,
         _audit(db, "APPROVE_AND_PAY_REFUND", "fee_refunds", refund_id, actor, refund.reason)
 
 def calculate_teacher_salary(teacher_id: int, period_id: int, actor: str | None = None) -> int:
-    with SessionLocal.begin() as db:
-        teacher, period = db.get(Teacher, teacher_id), db.get(FinancialPeriod, period_id)
-        if not teacher or not period or period.status == "CLOSED":
-            raise FinanceError("Active teacher and open financial period are required.")
-        if teacher.status != "Active": raise FinanceError("Teacher is inactive.")
-        existing = db.scalar(select(TeacherSalary).where(TeacherSalary.teacher_id == teacher_id, TeacherSalary.period_id == period_id))
-        if existing: raise FinanceError("Salary already calculated for this teacher and period.")
-        if teacher.commission_basis_points is None:
-            raise FinanceError("Set the teacher commission percentage before calculating salary.")
-        from app.fee_models import MonthlyFeeCharge, StudentFeeAssignment
-        allocations = db.execute(select(PaymentAllocation, Payment).join(Payment, PaymentAllocation.payment_id == Payment.id)
-                                  .where(Payment.is_void.is_(False), Payment.paid_at >= period.period_start,
-                                         Payment.paid_at < period.period_end + "T23:59:59.999999")).all()
-        gross = 0
-        for allocation, payment in allocations:
-            charge = db.get(MonthlyFeeCharge, allocation.monthly_fee_charge_id)
-            fee_assignment = db.get(StudentFeeAssignment, charge.student_fee_assignment_id) if charge else None
-            if not fee_assignment:
-                continue
-            if fee_assignment.enrollment_id is None:
-                raise FinanceError("A fee plan is not linked to a specific enrollment; link it explicitly before calculating commission.")
-            pay_date = payment.paid_at.date().isoformat()
-            assignments = db.scalars(select(TeacherAssignment).where(
-                       TeacherAssignment.enrollment_id == fee_assignment.enrollment_id,
-                       TeacherAssignment.teacher_id == teacher_id,
-                       TeacherAssignment.assigned_from <= pay_date,
-                       (TeacherAssignment.assigned_to.is_(None)) | (TeacherAssignment.assigned_to >= pay_date))).all()
-            if len(assignments) > 1:
-                raise FinanceError("Multiple active enrollment assignments match this student/payment; resolve the fee-to-enrollment mapping explicitly.")
-            if not assignments:
-                continue
-            rate = teacher.commission_basis_points
-            gross += (_money(allocation.allocated_amount) * rate + 5000) // 10000
-        refund_rows = db.execute(select(RefundAllocation, Refund, PaymentAllocation, Payment)
-            .join(Refund, Refund.refund_id == RefundAllocation.refund_id)
-            .join(PaymentAllocation, PaymentAllocation.id == RefundAllocation.payment_allocation_id)
-            .join(Payment, Payment.id == PaymentAllocation.payment_id)
-            .where(Refund.status == "PAID", Refund.paid_at >= period.period_start,
-                   Refund.paid_at < period.period_end + "T23:59:59.999999")).all()
-        refunded_commission = 0
-        for refund_allocation, _refund, allocation, payment in refund_rows:
-            charge = db.get(MonthlyFeeCharge, allocation.monthly_fee_charge_id)
-            fee_assignment = db.get(StudentFeeAssignment, charge.student_fee_assignment_id) if charge else None
-            if not fee_assignment or fee_assignment.enrollment_id is None:
-                raise FinanceError("A refunded payment has no explicit enrollment link; reconcile it before salary calculation.")
-            paid_date = payment.paid_at.date().isoformat()
-            assignment = db.scalar(select(TeacherAssignment).where(
-                TeacherAssignment.enrollment_id == fee_assignment.enrollment_id,
-                TeacherAssignment.teacher_id == teacher_id,
-                TeacherAssignment.assigned_from <= paid_date,
-                (TeacherAssignment.assigned_to.is_(None)) | (TeacherAssignment.assigned_to >= paid_date)))
-            if assignment:
-                refunded_commission += (refund_allocation.amount_minor * teacher.commission_basis_points + 5000) // 10000
-        gross = max(0, gross - refunded_commission)
-        attendance = db.scalars(select(TeacherAttendance).where(TeacherAttendance.teacher_id == teacher_id,
-            TeacherAttendance.attendance_date >= period.period_start, TeacherAttendance.attendance_date <= period.period_end,
-            TeacherAttendance.status == "UNAPPROVED_ABSENCE")).all()
-        policy = db.scalar(select(AttendancePolicy).where(AttendancePolicy.effective_from <= period.period_end,
-            (AttendancePolicy.effective_to.is_(None)) | (AttendancePolicy.effective_to >= period.period_start)).order_by(AttendancePolicy.effective_from.desc()))
-        fine = len(attendance) * (policy.unapproved_absence_fine_minor if policy else 5000)
-        net = max(0, gross - fine)
-        row = TeacherSalary(teacher_id=teacher_id, period_id=period_id, commission_basis_points=teacher.commission_basis_points,
-                            gross_commission_minor=gross, fine_minor=fine, adjustment_minor=0,
-                            net_salary_minor=net, status="DRAFT", calculated_at=_now())
-        db.add(row); db.flush(); _audit(db, "CALCULATE_TEACHER_SALARY", "teacher_salaries", row.salary_id, actor)
-        return row.salary_id
+    """Calculate (or recalculate a draft) monthly teacher commission salary.
+
+    Commission is derived only from amounts actually received in the period
+    (non-void payment allocations, net of paid refunds) using each teacher's
+    individual rate; attendance never reduces commission automatically.
+    Delegates to app.payroll_service for line-level traceability.
+    """
+    from app import payroll_service
+    return payroll_service.calculate_salary(teacher_id, period_id, actor)
+
 
 def _correction_totals(db, start_date: str, end_date: str) -> dict[str, int]:
     """Sum posted corrections whose posting date is inside the given date range."""
@@ -448,7 +365,7 @@ def financial_summary(start_date: str, end_date: str) -> dict[str, int]:
         refunds = int(db.scalar(select(func.coalesce(func.sum(Refund.amount_minor), 0)).where(Refund.status == "PAID", Refund.paid_at >= start_ts, Refund.paid_at <= end_ts)) or 0)
         other_income = int(db.scalar(select(func.coalesce(func.sum(OtherIncome.amount_minor), 0)).where(OtherIncome.status == "CONFIRMED", OtherIncome.received_at >= start_ts, OtherIncome.received_at <= end_ts)) or 0)
         expenses = int(db.scalar(select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(Expense.status == "APPROVED", Expense.incurred_on >= start.isoformat(), Expense.incurred_on <= end.isoformat())) or 0)
-        salaries = int(db.scalar(select(func.coalesce(func.sum(TeacherSalary.net_salary_minor), 0)).where(TeacherSalary.status == "APPROVED", TeacherSalary.calculated_at >= start_ts, TeacherSalary.calculated_at <= end_ts)) or 0)
+        salaries = int(db.scalar(select(func.coalesce(func.sum(TeacherSalary.net_salary_minor), 0)).where(TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")), TeacherSalary.calculated_at >= start_ts, TeacherSalary.calculated_at <= end_ts)) or 0)
         incoming = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(CashMovement.status == "CONFIRMED", CashMovement.direction == "IN", CashMovement.occurred_at <= end_ts)) or 0)
         outgoing = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(CashMovement.status == "CONFIRMED", CashMovement.direction == "OUT", CashMovement.occurred_at <= end_ts)) or 0)
         opening = int(db.scalar(select(func.coalesce(func.sum(FinancialAccount.opening_balance_minor), 0)).where(FinancialAccount.opening_date <= end.isoformat())) or 0)
@@ -502,7 +419,7 @@ def _compute_close_values(db, period: FinancialPeriod) -> dict[str, int]:
     expenses = db.scalar(select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(
         Expense.status == "APPROVED", Expense.incurred_on >= period.period_start, Expense.incurred_on <= period.period_end)) or 0
     salary = db.scalar(select(func.coalesce(func.sum(TeacherSalary.net_salary_minor), 0)).where(
-        TeacherSalary.period_id == period.period_id, TeacherSalary.status == "APPROVED")) or 0
+        TeacherSalary.period_id == period.period_id, TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")))) or 0
     incomes = db.scalar(select(func.coalesce(func.sum(OtherIncome.amount_minor), 0)).where(
         OtherIncome.status == "CONFIRMED", OtherIncome.received_at >= period.period_start,
         OtherIncome.received_at <= period.period_end + "T23:59:59.999999")) or 0
@@ -538,7 +455,7 @@ def _compute_close_values(db, period: FinancialPeriod) -> dict[str, int]:
             CashMovement.occurred_at <= period.period_end + "T23:59:59.999999")) or 0
         unpaid_expenses += max(0, expense.amount_minor - int(paid_amount))
     unpaid_salaries = db.scalar(select(func.coalesce(func.sum(TeacherSalary.net_salary_minor), 0)).where(
-        TeacherSalary.period_id == period.period_id, TeacherSalary.status == "APPROVED")) or 0
+        TeacherSalary.period_id == period.period_id, TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")))) or 0
     paid_salaries = db.scalar(select(func.coalesce(func.sum(SalaryPayment.amount_minor), 0)).join(TeacherSalary).where(
         TeacherSalary.period_id == period.period_id, SalaryPayment.status == "CONFIRMED",
         SalaryPayment.paid_at <= period.period_end + "T23:59:59.999999")) or 0

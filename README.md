@@ -55,10 +55,32 @@ The application enforces monthly close control at both the service and SQLite tr
   `student_audit_logs` with the user name, UTC timestamp and details; the audit table and snapshots are
   protected by append-only/immutability triggers.
 
+## Teacher management
+
+Teacher management is available from the main window toolbar:
+
+- **Teachers** — register and edit teachers (`TCH-NNNN` codes), search, activate/deactivate.
+- **Teacher profile** — profile details, effective-dated commission rates, qualifications,
+  documents (stored under `teachers/documents`), attendance, leaves, course assignments and
+  salary history in one window.
+- **Teacher assignments** — assign one or more teachers to an Offering with optional per-offering
+  commission overrides, change overrides, end assignments. The active commission total for an
+  offering may never exceed 100%; the application rejects, never silently redistributes.
+- **Teacher attendance** — one attendance record per teacher and date plus leave requests
+  (request → approve/reject, or cancel while pending). Approved leave marks uncovered days as
+  approved leave; attendance never changes commission automatically.
+- **Teacher salary** — calculate monthly commission from *received* fees only (non-void payment
+  allocations, net of paid refunds), review traceable commission lines, then
+  approve → pay (partially or fully) from a cash/bank account → reverse payments, and post
+  bonus/deduction/correction adjustments. Lifecycle: `DRAFT → APPROVED → PARTIALLY_PAID → PAID`
+  or `VOID` with a documented reason; closed financial periods keep blocking salary changes and
+  approved figures are protected by service checks and SQLite triggers.
+- **Teacher reports** — twelve reports with CSV, PDF and print output.
+
 ## Tests and verification
 
 ```bash
-.venv/bin/python -m pytest -q            # 72 tests: services, DB invariants, backup, i18n/theme, GUI (offscreen)
+.venv/bin/python -m pytest -q            # 105 tests: services, DB invariants, backup, i18n/theme, GUI (offscreen)
 .venv/bin/ruff check app tests          # lint
 python -m compileall app main.py        # byte-compile check
 ```

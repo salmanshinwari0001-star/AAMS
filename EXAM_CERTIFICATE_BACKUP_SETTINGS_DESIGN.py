@@ -19,7 +19,7 @@ implemented.
 Repository facts inspected:
 - Desktop application: Python, PySide6, SQLite, SQLAlchemy; database initialization
   enables SQLite `foreign_keys=ON` and uses additive, numbered migrations (current
-  schema version 8).
+  schema version 9).
 - Existing records/models include `students`, `guardians`, `student_guardians`,
   `student_photos`, `programs`, `courses`, `course_levels`, `class_offerings`,
   `student_enrollments`, `teachers`, `offering_schedules`,

@@ -124,22 +124,25 @@ def add_schedule(offering_id,weekday,start_time,end_time,valid_from,valid_to=Non
         row=OfferingSchedule(offering_id=offering_id,weekday=int(weekday),start_time=start.strftime("%H:%M"),end_time=end.strftime("%H:%M"),valid_from=begin.isoformat(),valid_to=finish.isoformat() if finish else None,room_id=room_id,timezone=timezone_name,status="Active",version_no=version)
         db.add(row);db.flush();_audit(db,"ADD_OFFERING_SCHEDULE","offering_schedules",row.schedule_id);return row.schedule_id
 
-def assign_teacher(offering_id,teacher_id,valid_from,valid_to=None,confirmed_by="Administrator"):
-    start,end=_date(valid_from,"Assignment start"),_date(valid_to,"Assignment end") if valid_to else None
-    if end and end<start:raise CourseManagementError("Assignment end cannot precede start.")
-    with SessionLocal.begin() as db:
-        offering,teacher=db.get(ClassOffering,offering_id),db.get(Teacher,teacher_id)
-        if not offering or not offering.is_active or not teacher or teacher.status!="Active":raise CourseManagementError("Active Offering and active Teacher are required.")
-        rows=db.scalars(select(OfferingTeacherAssignment).where(OfferingTeacherAssignment.offering_id==offering_id,OfferingTeacherAssignment.status=="Active")).all()
-        if any(_dates_overlap(start.isoformat(),end.isoformat() if end else None,x.valid_from,x.valid_to) for x in rows):raise CourseManagementError("An active Teacher is already assigned for overlapping dates.")
-        ours=db.scalars(select(OfferingSchedule).where(OfferingSchedule.offering_id==offering_id,OfferingSchedule.status=="Active")).all()
-        other_assignments=db.scalars(select(OfferingTeacherAssignment).where(OfferingTeacherAssignment.teacher_id==teacher_id,OfferingTeacherAssignment.status=="Active")).all()
-        for assignment in other_assignments:
-            if not _dates_overlap(start.isoformat(),end.isoformat() if end else None,assignment.valid_from,assignment.valid_to):continue
-            theirs=db.scalars(select(OfferingSchedule).where(OfferingSchedule.offering_id==assignment.offering_id,OfferingSchedule.status=="Active")).all()
-            if any(a.weekday==b.weekday and _dates_overlap(a.valid_from,a.valid_to,b.valid_from,b.valid_to) and _times_overlap(a.start_time,a.end_time,b.start_time,b.end_time) for a in ours for b in theirs):raise CourseManagementError("Teacher has a conflicting schedule in another Offering.")
-        row=OfferingTeacherAssignment(offering_id=offering_id,teacher_id=teacher_id,valid_from=start.isoformat(),valid_to=end.isoformat() if end else None,status="Active",confirmed_at=_now(),confirmed_by=(confirmed_by or "").strip())
-        db.add(row);db.flush();_audit(db,"CONFIRM_OFFERING_TEACHER","offering_teacher_assignments",row.assignment_id,confirmed_by);return row.assignment_id
+def assign_teacher(offering_id,teacher_id,valid_from,valid_to=None,confirmed_by="Administrator",
+                   commission_percent=None,override_reason=None):
+    """Assign a teacher to an offering (delegates to the teacher service).
+
+    Multiple teachers may share one offering as long as the active commission
+    total stays within 100%; that policy lives in app.teacher_service so every
+    entry point (Programs/Courses window and Teacher assignments window) agrees.
+    """
+    from app import teacher_service
+
+    try:
+        return teacher_service.assign_teacher(
+            offering_id, teacher_id, valid_from, valid_to,
+            commission_percent=commission_percent, confirmed_by=confirmed_by,
+            override_reason=override_reason,
+        )
+    except teacher_service.TeacherError as exc:
+        raise CourseManagementError(str(exc)) from exc
+
 
 def assign_offering_fee_plan(offering_id,fee_plan_id,valid_from,approved_by):
     start=_date(valid_from,"Fee effective date");approved_by=(approved_by or "").strip()

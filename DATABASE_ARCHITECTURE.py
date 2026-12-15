@@ -305,7 +305,7 @@ and UI; no fake placeholder values.
 ۱۰. Migration/versioning policy
 -------------------------------
 Current initialize_database uses metadata.create_all and is NOT a migration mechanism. The repository now has a small forward-only numbered migration runner in
-`app/migration_service.py` using `schema_migration_versions` (currently versions 1–8).
+`app/migration_service.py` using `schema_migration_versions` (currently versions 1–9).
 It adds missing teacher commission and fee-assignment enrollment columns and replaces the
 legacy active-fee uniqueness index. It is an initial in-house migration mechanism, not Alembic;
 new migrations require tests against a copy of each supported legacy schema. Before production

@@ -1,5 +1,6 @@
 """Database persistence, backup/restore and file-backed operational tests."""
 import sqlite3
+from contextlib import closing
 from datetime import date
 
 import pytest
@@ -118,9 +119,10 @@ def test_backup_restore_preserves_closed_month_corrections_and_audit(tmp_path, m
     archive = backup_service.create_backup(tmp_path / "ams-backup.zip")
     assert archive.is_file()
     # Simulate data loss/corruption after the backup.
-    with sqlite3.connect(db_path) as connection:
+    with closing(sqlite3.connect(db_path)) as connection:
         connection.execute("DELETE FROM financial_periods")
         connection.execute("UPDATE other_income SET amount_minor=1")
+        connection.commit()
     (data_dir / "photos" / "students" / "student-1.jpg").unlink()
     backup_service.restore_backup(archive)
     assert (data_dir / "photos" / "students" / "student-1.jpg").read_bytes() == b"jpeg-bytes"

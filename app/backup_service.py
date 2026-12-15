@@ -3,6 +3,7 @@ import os
 import shutil
 import sqlite3
 import zipfile
+from contextlib import closing
 from pathlib import Path, PurePosixPath
 
 from app.database import DATA_DIR, DB_PATH, engine
@@ -16,7 +17,10 @@ def create_backup(destination):
     destination=Path(destination).resolve(); destination.parent.mkdir(parents=True,exist_ok=True)
     temp_db=destination.with_suffix(".sqlite.tmp")
     try:
-        with sqlite3.connect(DB_PATH) as source, sqlite3.connect(temp_db) as target:
+        # sqlite3 connections must be explicitly closed (contextlib.closing): the
+        # sqlite3 context manager only commits, and Windows keeps the file locked
+        # (WinError 32) until the handle is closed, blocking temp_db.unlink below.
+        with closing(sqlite3.connect(DB_PATH)) as source, closing(sqlite3.connect(temp_db)) as target:
             source.backup(target)
         with zipfile.ZipFile(destination,"w",compression=zipfile.ZIP_DEFLATED) as archive:
             archive.write(temp_db,"data/ams.db")
@@ -49,9 +53,9 @@ def restore_backup(archive_path):
             archive.extractall(stage)
         db_file=stage/"data"/"ams.db"
         if not db_file.is_file(): raise BackupError("Backup does not contain its SQLite database.")
-        with sqlite3.connect(db_file) as connection:
+        with closing(sqlite3.connect(db_file)) as connection:
             result=connection.execute("PRAGMA integrity_check").fetchone()
-            if not result or result[0]!="ok": raise BackupError("Backup database failed integrity check.")
+        if not result or result[0]!="ok": raise BackupError("Backup database failed integrity check.")
         replacement=DATA_DIR/".ams-restore.tmp"
         shutil.copy2(db_file,replacement)
         # On Windows, an open SQLite handle prevents replacing the database file.

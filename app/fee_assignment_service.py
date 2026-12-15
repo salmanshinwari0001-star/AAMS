@@ -1,5 +1,6 @@
+# ruff: noqa: UP017 -- timezone.utc retained for Python 3.10 compatibility.
 """Explicitly reconcile legacy student-level fee assignments to enrollments."""
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 
@@ -32,4 +33,4 @@ def link_assignment_to_enrollment(assignment_id: int, enrollment_id: int, actor:
         assignment.enrollment_id = enrollment_id
         db.add(AuditLog(student_id=assignment.student_id, action="LINK_FEE_ASSIGNMENT_ENROLLMENT",
             changed_fields=f"fee_assignment_id={assignment_id}; enrollment_id={enrollment_id}",
-            action_date=datetime.now(UTC).isoformat(timespec="seconds"), actor=actor))
+            action_date=datetime.now(timezone.utc).isoformat(timespec="seconds"), actor=actor))

@@ -1,0 +1,249 @@
+"""Headless GUI tests for all desktop windows.
+
+Run with `QT_QPA_PLATFORM=offscreen` (CI does this automatically). If PySide6
+cannot load Qt libraries on the host, the module is skipped cleanly.
+"""
+import os
+from datetime import date
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+try:
+    import PySide6  # noqa: F401
+    from PySide6 import QtCore, QtWidgets
+except ImportError as exc:  # Qt system libraries missing on this host
+    pytest.skip(f"PySide6/Qt is not loadable in this environment: {exc}", allow_module_level=True)
+
+from app import administrator_service as admins
+from app import fee_service as fees
+from app import finance_service as fin
+from app.student_service import save_student
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    return app
+
+
+@pytest.fixture
+def gui_modules(monkeypatch):
+    """Point UI modules at the isolated in-memory database session factory.
+
+    `isolated_database` (tests/conftest.py) already creates every table and
+    trigger in an in-memory database and patches SessionLocal on service
+    modules; this fixture extends that to the UI modules that import it directly.
+    """
+    from app import administrator_service, finance_service
+    from app.ui import (
+        fee_window,
+        finance_window,
+        main_window,
+        monthly_close_window,
+        program_course_window,
+        relations_window,
+    )
+
+    factory = finance_service.SessionLocal
+    for module in (fee_window, finance_window, main_window, monthly_close_window,
+                   program_course_window, relations_window, administrator_service):
+        if hasattr(module, "SessionLocal"):
+            monkeypatch.setattr(module, "SessionLocal", factory)
+    return {
+        "main_window": main_window, "fee_window": fee_window, "finance_window": finance_window,
+        "monthly_close_window": monthly_close_window, "program_course_window": program_course_window,
+        "relations_window": relations_window,
+    }
+
+
+@pytest.fixture(autouse=True)
+def quiet_dialogues(monkeypatch):
+    """Replace modal dialogs so button clicks never block the test run."""
+    messages = []
+
+    def record(kind):
+        def _dialog(parent, title, text="", *args, **kwargs):
+            messages.append((kind, title, text))
+            return QtWidgets.QMessageBox.Ok
+        return _dialog
+
+    for name in ("information", "warning", "critical"):
+        monkeypatch.setattr(QtWidgets.QMessageBox, name, staticmethod(record(name)))
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes))
+    return messages
+
+
+def test_student_form_collects_only_checked_optional_fields(qapp, gui_modules):
+    main_window = gui_modules["main_window"]
+    form = main_window.StudentForm()
+    form.show()
+    qapp.processEvents()
+    form.fields["first_name"].setText("Ahmad")
+    form.fields["father_name"].setText("Karim")
+    form.fields["phone"].setText("0700000001")  # unchecked -> ignored
+    values = form.values()
+    assert values["first_name"] == "Ahmad" and values["father_name"] == "Karim"
+    assert values["phone"] is None
+    assert values["admission_date"]
+
+    form.optional_checks["email"].setChecked(True)
+    with pytest.raises(ValueError):
+        form.values()
+
+
+def test_main_window_search_and_refresh(qapp, gui_modules):
+    main_window = gui_modules["main_window"]
+    save_student({"first_name": "Amina", "father_name": "Rahim", "admission_date": "2026-12-13"})
+    window = main_window.MainWindow()
+    window.show()
+    qapp.processEvents()
+    assert window.table.rowCount() == 1
+    assert window.table.item(0, 1).text().startswith("ADE-")
+    window.search.setText("Amina")
+    window.refresh()
+    assert window.table.rowCount() == 1
+    window.search.setText("no-such-student")
+    assert window.table.rowCount() == 0
+    window.close()
+
+
+def test_main_window_opens_all_child_windows(qapp, gui_modules):
+    main_window = gui_modules["main_window"]
+    window = main_window.MainWindow()
+    window.show()
+    for opener in ("open_relations", "open_fees", "open_finance", "open_program_courses", "open_monthly_close"):
+        getattr(window, opener)()
+    qapp.processEvents()
+    assert window.relations_window.windowTitle() == "Guardians and courses"
+    assert "Fee Management" in window.fee_window.windowTitle()
+    assert window.finance_window.windowTitle() == "Center Financial Overview"
+    assert "Offerings" in window.program_course_window.windowTitle()
+    assert "Monthly Financial Closing" in window.monthly_close_window.windowTitle()
+    window.close()
+
+
+def test_fee_window_lists_generated_charges(qapp, gui_modules):
+    fee_window = gui_modules["fee_window"].FeeWindow
+    student_id, _ = save_student({"first_name": "Fee", "father_name": "Student", "admission_date": "2026-01-01"})
+    year = fees.create_academic_year("AY-GUI", date(2026, 1, 1), date(2027, 1, 1))
+    plan = fees.create_fee_plan(year, "Standard")
+    fees.add_fee_component(plan, "Tuition", "100.00")
+    assignment = fees.assign_plan(student_id, plan, 1, 1)
+    fees.generate_monthly_charges(assignment, 2026)
+    window = fee_window()
+    window.show()
+    qapp.processEvents()
+    assert window.table.rowCount() == 1
+    assert "100.00" in window.table.item(0, 6).text()
+    assert "Students 1" in window.summary.text()
+    window.close()
+
+
+def test_finance_overview_refreshes_from_posted_records(qapp, gui_modules):
+    finance_window = gui_modules["finance_window"].FinanceWindow
+    account = fin.create_financial_account("Cash box", "CASH", "1000", "2026-01-01")
+    fin.record_other_income("Donation", "25.50", "2026-01-05T10:00:00", account, "tester")
+    window = finance_window()
+    window.show()
+    qapp.processEvents()
+    window.start_date.setDate(QtCore.QDate(2026, 1, 1))
+    window.end_date.setDate(QtCore.QDate(2026, 1, 31))
+    window.refresh()
+    assert "25.50" in window.labels["other_income_minor"].text()
+    assert "1,025.50" in window.labels["cash_bank_balance_minor"].text()
+    window.close()
+
+
+def test_monthly_close_window_shows_periods_reopens_and_corrections(qapp, gui_modules):
+    monthly_close_window = gui_modules["monthly_close_window"].MonthlyCloseWindow
+    admins.create_administrator("director", "Correct-Horse-1")
+    account = fin.create_financial_account("Cash box", "CASH", "500", "2026-01-01")
+    period = fin.create_financial_period("2026-01-01", "2026-01-31")
+    fin.record_other_income("Donation", "100.00", "2026-01-05T10:00:00", account, "tester")
+    fin.submit_period_for_review(period, "tester")
+    fin.close_financial_period(period, 1, "director")
+    fin.create_financial_period("2026-02-01", "2026-02-28")
+    fin.post_financial_correction(
+        "OTHER_INCOME", 1, "OTHER_INCOME", "-10.00", reason="Overstated",
+        approved_by="Accountant", posted_on="2026-02-05", username="director", password="Correct-Horse-1",
+    )
+    window = monthly_close_window()
+    window.show()
+    qapp.processEvents()
+    assert window.period_table.rowCount() == 2
+    assert "CLOSED" in window.period_table.item(0, 3).text()
+    assert window.snapshot_table.rowCount() == 1
+    assert window.correction_table.rowCount() == 1
+    assert "-10.00" in window.correction_table.item(0, 4).text()
+    assert "director" in window.status_label.text()
+    window.close()
+
+
+def test_relations_and_program_windows_open_with_data(qapp, gui_modules):
+    relations_window = gui_modules["relations_window"].RelationsWindow
+    program_window = gui_modules["program_course_window"].ProgramCourseWindow
+    student_id, _ = save_student({"first_name": "Rel", "father_name": "Student", "admission_date": "2026-01-01"})
+    from app import student_relations
+    program_id = student_relations.create_program("English")
+    student_relations.enroll_student(student_id, program_id, "2026-01-01")
+    relations = relations_window()
+    relations.student_id = student_id
+    details = student_relations.list_student_relationships(student_id)
+    assert details["enrollments"][0][0].program_id == program_id
+    program_view = program_window()
+    program_view.show()
+    qapp.processEvents()
+    assert program_view.program_table.rowCount() >= 1
+    program_view.close()
+    relations.close()
+
+def test_monthly_close_window_buttons_drive_full_closing_cycle(qapp, gui_modules, monkeypatch):
+    """Drive close, correction and authorized reopen through the window's handlers."""
+    monthly_close_window = gui_modules["monthly_close_window"].MonthlyCloseWindow
+    admins.create_administrator("director", "Correct-Horse-1")
+    account = fin.create_financial_account("Cash box", "CASH", "500", "2026-01-01")
+    fin.create_financial_period("2026-01-01", "2026-01-31")
+    fin.record_other_income("Donation", "100.00", "2026-01-05T10:00:00", account, "tester")
+
+    window = monthly_close_window()
+    window.show()
+    qapp.processEvents()
+    window.period_table.setCurrentCell(0, 0)
+    # Submit for review via the handler, then close with administrator credentials.
+    window.submit_selected()
+    assert "REVIEW" in window.period_table.item(0, 3).text()
+    answers = iter(["director", "Correct-Horse-1"])
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", staticmethod(lambda *a, **k: (next(answers), True)))
+    window.close_selected()
+    assert "CLOSED" in window.period_table.item(0, 3).text()
+    assert window.snapshot_table.rowCount() == 1
+
+    # Add an open February period through the window's new-period handler.
+    texts = iter(["2026-02-01", "2026-02-28"])
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", staticmethod(lambda *a, **k: (next(texts), True)))
+    window.new_period()
+    assert window.period_table.rowCount() == 2
+
+    # Post an adjustment in February against the closed January income.
+    items = iter(["OTHER_INCOME (OTHER_INCOME)", "ADJUSTMENT"])
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getItem", staticmethod(lambda *a, **k: (next(items), True)))
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getInt", staticmethod(lambda *a, **k: (1, True)))
+    texts = iter(["-10.00", "Income overstated", "Accountant", "2026-02-05", "director", "Correct-Horse-1"])
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", staticmethod(lambda *a, **k: (next(texts), True)))
+    window.post_correction()
+    assert window.correction_table.rowCount() == 1
+    assert "-10.00" in window.correction_table.item(0, 4).text()
+
+    # Reopen the closed January period with a documented reason and credentials.
+    window.period_table.setCurrentCell(0, 0)
+    texts = iter(["Approved January correction", "director", "Correct-Horse-1"])
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", staticmethod(lambda *a, **k: (next(texts), True)))
+    window.reopen_selected()
+    assert "OPEN" in window.period_table.item(0, 3).text()
+    assert "gen 1" in window.period_table.item(0, 3).text()
+    assert window.reopen_table.rowCount() == 1
+    assert "Approved January correction" in window.reopen_table.item(0, 4).text()
+    window.close()
+

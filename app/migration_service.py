@@ -10,7 +10,7 @@ from sqlalchemy import Engine, text
 
 from app.database import Base
 
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
 
 
 def _migration_1_initial_metadata(connection) -> None:
@@ -153,6 +153,49 @@ def _migration_6_fee_plan_versions(connection) -> None:
     connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_fee_assignment_billing_dates ON student_fee_assignments(billing_start_date,billing_end_date)")
 
 
+def _migration_7_period_closing_controls(connection) -> None:
+    """Add monthly closing generations, reopen history and correction ledger."""
+    Base.metadata.create_all(connection, tables=[
+        Base.metadata.tables[name]
+        for name in ("financial_period_reopens", "financial_close_snapshots", "financial_corrections")
+    ])
+    additions = {
+        "financial_periods": {
+            "reopen_count": "INTEGER NOT NULL DEFAULT 0",
+            "closed_at": "TEXT",
+            "reopened_at": "TEXT",
+        },
+    }
+    for table, columns in additions.items():
+        existing = {row[1] for row in connection.exec_driver_sql(f"PRAGMA table_info({table})")}
+        for name, sql_type in columns.items():
+            if name not in existing:
+                connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
+    # Backfill existing close evidence into generation-1 snapshots and close timestamps.
+    connection.exec_driver_sql(
+        "UPDATE financial_periods SET closed_at = (SELECT c.closed_at FROM financial_closes c "
+        "WHERE c.period_id = financial_periods.period_id) "
+        "WHERE status = 'CLOSED' AND closed_at IS NULL "
+        "AND EXISTS (SELECT 1 FROM financial_closes c WHERE c.period_id = financial_periods.period_id)"
+    )
+    legacy_closes = connection.execute(text(
+        "SELECT c.period_id, c.admin_id, c.closed_at, c.fee_income_minor, c.refunds_minor, "
+        "c.other_income_minor, c.expenses_minor, c.salary_minor, c.receivable_minor, c.payable_minor, "
+        "c.cash_minor, c.bank_minor, c.profit_loss_minor, c.source_hash, c.notes "
+        "FROM financial_closes c WHERE NOT EXISTS (SELECT 1 FROM financial_close_snapshots s "
+        "WHERE s.period_id = c.period_id AND s.generation = 1)"
+    )).all()
+    for row in legacy_closes:
+        connection.execute(text(
+            "INSERT INTO financial_close_snapshots(period_id, generation, admin_id, closed_at, "
+            "fee_income_minor, refunds_minor, other_income_minor, expenses_minor, salary_minor, "
+            "receivable_minor, payable_minor, cash_minor, bank_minor, profit_loss_minor, source_hash, notes) "
+            "VALUES (:period_id, 1, :admin_id, :closed_at, :fee_income_minor, :refunds_minor, "
+            ":other_income_minor, :expenses_minor, :salary_minor, :receivable_minor, :payable_minor, "
+            ":cash_minor, :bank_minor, :profit_loss_minor, :source_hash, :notes)"
+        ), dict(row._mapping))
+
+
 MIGRATIONS = {
     1: _migration_1_initial_metadata,
     2: _migration_2_teacher_commission,
@@ -160,6 +203,7 @@ MIGRATIONS = {
     4: _migration_4_enrollment_fee_uniqueness,
     5: _migration_5_program_course_offering,
     6: _migration_6_fee_plan_versions,
+    7: _migration_7_period_closing_controls,
 }
 
 

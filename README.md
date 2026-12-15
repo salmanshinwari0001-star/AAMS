@@ -1,0 +1,71 @@
+# ADEEB MANAGEMENT SYSTEM (AMS)
+
+Offline-first Windows student, course, fee and finance management application.
+Target runtime: **Python 3.10.9** (Windows 10/11), SQLite, SQLAlchemy 2.x, PySide6, Pydantic 2.x, Pillow.
+
+The detailed operator guide («راهنمای سیستم») lives in [`README.py`](README.py) and is kept up to date with the application.
+
+## Quick start (Windows)
+
+```bat
+python -m venv .venv
+.venv\Scripts\activate
+python requirements.py
+python main.py
+```
+
+## Quick start (Linux/macOS development or CI)
+
+```bash
+python3 -m venv .venv
+.venv/bin/python requirements.py
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q
+```
+
+On Windows the database defaults to `%LOCALAPPDATA%\AdeebManagementSystem\ams.db`; elsewhere it
+defaults to `data/ams.db` in the project. Set `AMS_DATA_DIR` to choose another local folder.
+Never commit live student or payment records — `data/`, `.venv/`, build outputs and caches are ignored.
+
+## Monthly financial closing and audit
+
+The application enforces monthly close control at both the service and SQLite trigger layers:
+
+- **Close a month** (`Monthly closing → Close month`): only a period under review can be closed, and the
+  administrator's username and password authorize it. A hashed, immutable snapshot (`financial_close_snapshots`,
+  generation 1) is stored alongside the legacy `financial_closes` row.
+- **Closed months are locked**: payments, allocations, charges, adjustments, refunds, expenses, other income,
+  salaries and cash movements dated inside a closed period are rejected by service checks and database triggers.
+- **Correct without editing history**: use **Post correction** to record an `ADJUSTMENT` or full `REVERSAL`
+  in a later open period. Each entry records the approving person, reason, posting date, target record and
+  the administrator who posted it.
+- **Reopen an authorized month**: only an administrator who re-authenticates with username, password and a
+  documented reason can reopen a closed month. The reopen is recorded in immutable append-only
+  `financial_period_reopens` history (generation, administrator, UTC time, reason). Re-closing creates
+  generation 2, 3, … snapshots without altering earlier snapshots.
+- **Audit trail**: every close, reopen attempt, correction and failed authorization is written to
+  `student_audit_logs` with the user name, UTC timestamp and details; the audit table and snapshots are
+  protected by append-only/immutability triggers.
+
+## Tests and verification
+
+```bash
+.venv/bin/python -m pytest -q            # 61 tests: services, DB invariants, backup, GUI (offscreen)
+.venv/bin/ruff check app tests          # lint
+python -m compileall app main.py        # byte-compile check
+```
+
+Tests cover students, guardians, programs/courses/offerings, fees, finance, backup/restore, database
+constraints, monthly closing control, corrections/reversals, authorized reopen and the desktop windows.
+See `WINDOWS_TESTING_CHECKLIST.md` for the manual Windows 10 GUI/database/EXE acceptance checklist.
+
+## Windows EXE build (must run on Windows)
+
+```bat
+python requirements.py --build
+python windows_smoke_test.py
+python build_windows.py
+```
+
+The onedir executable is produced at `dist\AMS\AMS.exe` with Qt DLLs and plugins bundled, and runs on a
+Windows machine without Python installed. Build and smoke-test on a real Windows 10/11 machine before
+release; a Linux environment cannot certify a Windows binary.

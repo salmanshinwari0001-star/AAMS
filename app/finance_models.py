@@ -7,6 +7,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -15,11 +16,142 @@ from app.database import Base
 
 class FinancialPeriod(Base):
     __tablename__ = "financial_periods"
-    __table_args__ = (CheckConstraint("period_end >= period_start", name="ck_financial_period_dates"), CheckConstraint("status IN ('OPEN','REVIEW','CLOSED')", name="ck_financial_period_status"), UniqueConstraint("period_start", "period_end", name="uq_financial_period_dates"))
+    __table_args__ = (CheckConstraint("period_end >= period_start", name="ck_financial_period_dates"), CheckConstraint("status IN ('OPEN','REVIEW','CLOSED')", name="ck_financial_period_status"), CheckConstraint("reopen_count >= 0", name="ck_financial_period_reopen_count"), UniqueConstraint("period_start", "period_end", name="uq_financial_period_dates"))
     period_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     period_start: Mapped[str] = mapped_column(String(10), nullable=False)
     period_end: Mapped[str] = mapped_column(String(10), nullable=False)
     status: Mapped[str] = mapped_column(String(10), nullable=False, default="OPEN")
+    # Incremented each time an authorized administrator reopens a closed month.
+    # The closed-period triggers only lock rows while the matching period is CLOSED,
+    # so reopening restores write access without weakening historical immutability.
+    reopen_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    closed_at: Mapped[str | None] = mapped_column(String)
+    reopened_at: Mapped[str | None] = mapped_column(String)
+
+
+class FinancialPeriodReopen(Base):
+    """Immutable history of every authorized monthly period reopen."""
+    __tablename__ = "financial_period_reopens"
+    __table_args__ = (
+        CheckConstraint("generation >= 1", name="ck_period_reopen_generation"),
+        CheckConstraint("length(trim(reason)) > 0", name="ck_period_reopen_reason"),
+        UniqueConstraint("period_id", "generation", name="uq_period_reopen_generation"),
+        Index("ix_period_reopens_period", "period_id", "reopened_at"),
+    )
+    reopen_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    period_id: Mapped[int] = mapped_column(ForeignKey("financial_periods.period_id", ondelete="RESTRICT"), nullable=False)
+    admin_id: Mapped[int] = mapped_column(ForeignKey("administrator_accounts.admin_id", ondelete="RESTRICT"), nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    reopened_at: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class FinancialCloseSnapshot(Base):
+    """Immutable close snapshot for every close generation of a financial period."""
+    __tablename__ = "financial_close_snapshots"
+    __table_args__ = (
+        CheckConstraint("generation >= 1", name="ck_close_snapshot_generation"),
+        UniqueConstraint("period_id", "generation", name="uq_close_snapshot_period_generation"),
+        Index("ix_close_snapshots_period", "period_id", "closed_at"),
+    )
+    snapshot_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    period_id: Mapped[int] = mapped_column(ForeignKey("financial_periods.period_id", ondelete="RESTRICT"), nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    admin_id: Mapped[int] = mapped_column(ForeignKey("administrator_accounts.admin_id", ondelete="RESTRICT"), nullable=False)
+    closed_at: Mapped[str] = mapped_column(String, nullable=False)
+    fee_income_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    refunds_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    other_income_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    expenses_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    salary_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    receivable_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    payable_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    cash_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    bank_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    profit_loss_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+TARGET_TYPES = (
+    "PAYMENT",
+    "MONTHLY_FEE_CHARGE",
+    "FEE_ADJUSTMENT",
+    "REFUND",
+    "EXPENSE",
+    "OTHER_INCOME",
+    "TEACHER_SALARY",
+)
+CORRECTION_LEDGERS = (
+    "FEE_INCOME",
+    "REFUNDS",
+    "OTHER_INCOME",
+    "EXPENSES",
+    "SALARY",
+    "RECEIVABLE",
+)
+
+
+class FinancialCorrection(Base):
+    """Adjustment or reversal posted in an open period against a closed-period record.
+
+    Closed-period source rows stay immutable. Corrections add an explicit, audited
+    signed entry in pul that references the original closed-period record and the
+    later open period where it is posted, so later reports can explain every change.
+    """
+    __tablename__ = "financial_corrections"
+    __table_args__ = (
+        CheckConstraint(
+            "correction_type IN ('ADJUSTMENT','REVERSAL')",
+            name="ck_correction_type",
+        ),
+        CheckConstraint(
+            "ledger IN ('FEE_INCOME','REFUNDS','OTHER_INCOME','EXPENSES','SALARY','RECEIVABLE')",
+            name="ck_correction_ledger",
+        ),
+        CheckConstraint(
+            "target_type IN ('PAYMENT','MONTHLY_FEE_CHARGE','FEE_ADJUSTMENT','REFUND','EXPENSE','OTHER_INCOME','TEACHER_SALARY')",
+            name="ck_correction_target_type",
+        ),
+        CheckConstraint("amount_minor <> 0", name="ck_correction_amount_nonzero"),
+        CheckConstraint("length(trim(reason)) > 0", name="ck_correction_reason"),
+        CheckConstraint("length(trim(approved_by)) > 0", name="ck_correction_approved_by"),
+        CheckConstraint(
+            "(correction_type='ADJUSTMENT' AND reversal_of_correction_id IS NULL)"
+            " OR (correction_type='REVERSAL')",
+            name="ck_correction_adjustment_shape",
+        ),
+        Index("ix_corrections_target", "target_type", "target_id"),
+        Index("ix_corrections_period", "posting_period_id", "posted_on"),
+        Index(
+            "uq_financial_reversal_target",
+            "target_type",
+            "target_id",
+            unique=True,
+            sqlite_where=text("correction_type='REVERSAL' AND reversal_of_correction_id IS NULL"),
+        ),
+        Index(
+            "uq_financial_reversal_correction",
+            "reversal_of_correction_id",
+            unique=True,
+            sqlite_where=text("reversal_of_correction_id IS NOT NULL"),
+        ),
+    )
+    correction_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    correction_type: Mapped[str] = mapped_column(String(12), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    target_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    ledger: Mapped[str] = mapped_column(String(20), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    closed_period_id: Mapped[int] = mapped_column(ForeignKey("financial_periods.period_id", ondelete="RESTRICT"), nullable=False)
+    posting_period_id: Mapped[int] = mapped_column(ForeignKey("financial_periods.period_id", ondelete="RESTRICT"), nullable=False)
+    posted_on: Mapped[str] = mapped_column(String(10), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    approved_by: Mapped[str] = mapped_column(String(120), nullable=False)
+    admin_id: Mapped[int | None] = mapped_column(ForeignKey("administrator_accounts.admin_id", ondelete="RESTRICT"))
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    reversal_of_correction_id: Mapped[int | None] = mapped_column(ForeignKey("financial_corrections.correction_id", ondelete="RESTRICT"))
+    notes: Mapped[str | None] = mapped_column(Text)
 
 
 class FinancialAccount(Base):

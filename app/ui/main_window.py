@@ -45,6 +45,7 @@ from app.student_service import (
 )
 from app.ui.fee_window import FeeWindow
 from app.ui.finance_window import FinanceWindow
+from app.ui.monthly_close_window import MonthlyCloseWindow
 from app.ui.program_course_window import ProgramCourseWindow
 from app.ui.relations_window import RelationsWindow
 
@@ -245,6 +246,7 @@ class MainWindow(QMainWindow):
             ("Deactivate", self.deactivate), ("Guardians / courses", self.open_relations),
             ("Fee management", self.open_fees), ("Programs / Courses", self.open_program_courses),
             ("Center Financial Overview", self.open_finance),
+            ("Monthly closing", self.open_monthly_close),
             ("Backup / restore", self.backup_restore),
         ]
         for label, handler in actions:
@@ -393,6 +395,10 @@ class MainWindow(QMainWindow):
     def open_finance(self):
         self.finance_window = FinanceWindow(self)
         self.finance_window.show()
+
+    def open_monthly_close(self):
+        self.monthly_close_window = MonthlyCloseWindow(self)
+        self.monthly_close_window.show()
 
     def open_program_courses(self):
         self.program_course_window = ProgramCourseWindow(self)

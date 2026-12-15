@@ -305,7 +305,7 @@ and UI; no fake placeholder values.
 ۱۰. Migration/versioning policy
 -------------------------------
 Current initialize_database uses metadata.create_all and is NOT a migration mechanism. The repository now has a small forward-only numbered migration runner in
-`app/migration_service.py` using `schema_migration_versions` (currently versions 1–4).
+`app/migration_service.py` using `schema_migration_versions` (currently versions 1–7).
 It adds missing teacher commission and fee-assignment enrollment columns and replaces the
 legacy active-fee uniqueness index. It is an initial in-house migration mechanism, not Alembic;
 new migrations require tests against a copy of each supported legacy schema. Before production
@@ -333,7 +333,12 @@ production ledger: legacy payment reconciliation to cash accounts is explicit/ma
 calculation requires a fee-assignment enrollment link and errors on ambiguous legacy mappings,
 refund salary attribution still needs end-to-end validation, and several approval/adjustment workflows
 and edit screens remain absent. Date-based closed-period DB guards and append-only audit triggers
-exist but do not cover every table/operation. Current Programs still include plan fields, so need a
+exist but do not cover every table/operation. Monthly closing control is now implemented:
+`financial_close_snapshots` stores a hashed snapshot per close generation, `financial_period_reopens`
+is append-only reopen history (authorized admin + documented reason), and `financial_corrections`
+records signed ADJUSTMENT/REVERSAL entries posted in a later open period against closed-period
+records; every close, reopen and correction writes an audit log row. Administrator authentication
+uses the single `administrator_accounts` row with PBKDF2-HMAC-SHA256 password hashes. Current Programs still include plan fields, so need a
 carefully reviewed split, not blind rename. Administrator authentication/initialization, document
 registry, WhatsApp, salary detail/adjustment management, and UI integration remain incomplete.
 Existing voice extraction must stay draft-only; review its service before use.

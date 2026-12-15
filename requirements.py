@@ -1,4 +1,4 @@
-"""Install runtime requirements; pass --build or --voice to add optional packages."""
+"""Install runtime requirements; pass --build, --voice or --test to add optional packages."""
 import subprocess
 import sys
 
@@ -9,6 +9,7 @@ RUNTIME_PACKAGES = [
     "Pillow>=10.0,<12.0",
 ]
 BUILD_PACKAGES = ["PyInstaller>=6.0,<7.0"]
+TEST_PACKAGES = ["pytest>=8.0", "ruff>=0.6"]
 VOICE_PACKAGES = [
     "sounddevice>=0.5.1",
     "soundfile>=0.13.1",
@@ -23,4 +24,6 @@ if __name__ == "__main__":
         packages += BUILD_PACKAGES
     if "--voice" in options:
         packages += VOICE_PACKAGES
+    if "--test" in options:
+        packages += TEST_PACKAGES
     subprocess.check_call([sys.executable, "-m", "pip", "install", *packages])

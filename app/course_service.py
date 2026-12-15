@@ -1,5 +1,6 @@
+# ruff: noqa: UP017 -- timezone.utc retained for Python 3.10 compatibility.
 """Transactional Program, Course, Offering, Schedule and Enrollment services."""
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -24,7 +25,7 @@ from app.models import AuditLog, Enrollment, Program, Student
 
 class CourseManagementError(ValueError): pass
 
-def _now(): return datetime.now(UTC).isoformat(timespec="seconds")
+def _now(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 def _date(value,label):
     try:return date.fromisoformat(value)
     except (TypeError,ValueError) as exc:raise CourseManagementError(f"{label} must use YYYY-MM-DD.") from exc

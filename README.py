@@ -36,7 +36,7 @@ FEE MANAGEMENT AVAILABLE
   single-monthly-component override, payment allocation, receipt number, partial
   payments, approved charge-specific discount/waiver/correction, voided payment,
   calculated fee status and monthly ledger summaries.
-* Fee window is opened from the Student register. Status is calculated from
+* Fee window and Monthly closing window are opened from the Student register. Status is calculated from
   charges, discounts and non-void allocations rather than stored as mutable data.
 * Fees use Decimal/Numeric storage. An unallocated part of a received payment is
   retained as a payment record but a credit/refund policy is not yet implemented.
@@ -69,6 +69,29 @@ TEST
 ----
     python -m pip install pytest
     python -m pytest -q
+
+MONTHLY FINANCIAL CLOSING AND AUDIT
+------------------------------------
+* Create a monthly Financial Period, submit it for review, then close it.
+  Closing requires the single administrator's username/password and stores an
+  immutable, hashed snapshot (generation 1) plus the legacy financial_closes row.
+* Closed months cannot receive direct changes: payments, allocations, charges,
+  adjustments, refunds, expenses, other income, salaries and cash movements with
+  dates inside a closed period are rejected by service checks and SQLite triggers.
+* Corrections are posted in a later OPEN period as ADJUSTMENT (signed amount) or
+  REVERSAL (exact cancellation of one closed-period record). Each correction
+  records the approving person, reason, posting date and the administrator who
+  posted it, and is immutable/append-only.
+* An authorized administrator can reopen a closed month from the Monthly closing
+  window by re-entering username/password and a documented reason. The reopen is
+  stored in append-only financial_period_reopens history (generation, admin, UTC
+  time, reason); re-closing creates generation 2, 3, ... snapshots without
+  altering earlier snapshots.
+* Every close, reopen attempt, correction and failed authorization is written to
+  student_audit_logs with actor and UTC timestamp; the audit table is append-only
+  and protected by triggers. Password hashes use PBKDF2-HMAC-SHA256 (never plaintext).
+* The first run has no administrator account: create one from
+  Monthly closing -> "Set up administrator" with a password of 8+ characters.
 
 LIMITATIONS / NOT YET COMPLETE
 ------------------------------

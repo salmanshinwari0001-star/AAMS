@@ -29,13 +29,37 @@ def test_financial_tables_use_integer_money_and_preserve_references():
 def test_additive_schema_migration_is_versioned_and_idempotent():
     engine = create_engine("sqlite:///:memory:")
     try:
-        assert upgrade_database(engine) == 6
-        assert upgrade_database(engine) == 6
+        assert upgrade_database(engine) == 7
+        assert upgrade_database(engine) == 7
         inspector = inspect(engine)
         names = set(inspector.get_table_names())
-        assert {"schema_migration_versions", "financial_periods", "teacher_salaries", "financial_closes", "fee_plan_families"} <= names
+        assert {"schema_migration_versions", "financial_periods", "teacher_salaries", "financial_closes",
+                "fee_plan_families", "financial_period_reopens", "financial_close_snapshots",
+                "financial_corrections"} <= names
         with engine.connect() as connection:
-            assert connection.execute(text("select count(*) from schema_migration_versions")).scalar_one() == 6
+            assert connection.execute(text("select count(*) from schema_migration_versions")).scalar_one() == 7
+    finally:
+        engine.dispose()
+
+
+def test_migration_7_adds_period_closing_columns_and_preserves_legacy_close():
+    engine = create_engine("sqlite:///:memory:")
+    try:
+        upgrade_database(engine, target_version=6)
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO administrator_accounts(admin_id, username, password_hash, created_at, password_changed_at, failed_attempts) VALUES (1,'admin','xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx','2026-01-01','2026-01-01',0)"))
+            connection.execute(text("INSERT INTO financial_periods(period_start, period_end, status) VALUES ('2026-01-01','2026-01-31','CLOSED')"))
+            connection.execute(text("""INSERT INTO financial_closes(period_id, admin_id, closed_at, fee_income_minor, refunds_minor,
+                other_income_minor, expenses_minor, salary_minor, receivable_minor, payable_minor, cash_minor, bank_minor,
+                profit_loss_minor, source_hash) VALUES (1, 1, '2026-02-01T00:00:00+00:00', 100, 0, 0, 0, 0, 0, 0, 100, 0, 100, 'abc')"""))
+        assert upgrade_database(engine) == 7
+        with engine.connect() as connection:
+            columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(financial_periods)")}
+            assert {"reopen_count", "closed_at", "reopened_at"} <= columns
+            period = connection.execute(text("SELECT reopen_count, closed_at FROM financial_periods WHERE period_id=1")).one()
+            assert period.reopen_count == 0 and period.closed_at == "2026-02-01T00:00:00+00:00"
+            snapshot = connection.execute(text("SELECT generation, source_hash, fee_income_minor FROM financial_close_snapshots WHERE period_id=1")).one()
+            assert snapshot.generation == 1 and snapshot.source_hash == "abc" and snapshot.fee_income_minor == 100
     finally:
         engine.dispose()
 

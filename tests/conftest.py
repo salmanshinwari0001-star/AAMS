@@ -29,6 +29,7 @@ def isolated_database(monkeypatch):
     factory=sessionmaker(bind=engine,expire_on_commit=False)
     monkeypatch.setattr(student_service,"SessionLocal",factory)
     from app import (
+        administrator_service,
         course_service,
         fee_assignment_service,
         fee_service,
@@ -36,6 +37,7 @@ def isolated_database(monkeypatch):
         photo_service,
         student_relations,
     )
+    monkeypatch.setattr(administrator_service, "SessionLocal", factory)
     monkeypatch.setattr(photo_service,"SessionLocal",factory)
     monkeypatch.setattr(student_relations,"SessionLocal",factory)
     monkeypatch.setattr(fee_service,"SessionLocal",factory)

@@ -10,7 +10,7 @@ from sqlalchemy import Engine, text
 
 from app.database import Base
 
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 
 
 def _migration_1_initial_metadata(connection) -> None:
@@ -363,6 +363,13 @@ def _migration_9_teacher_management(connection) -> None:
         })
 
 
+def _migration_10_student_leaves(connection) -> None:
+    """Add student leave request table (mirrors teacher_leaves) without altering existing tables."""
+    import app.academic_models  # noqa: F401
+
+    Base.metadata.create_all(connection, tables=[Base.metadata.tables["student_leaves"]])
+
+
 MIGRATIONS = {
     1: _migration_1_initial_metadata,
     2: _migration_2_teacher_commission,
@@ -373,6 +380,7 @@ MIGRATIONS = {
     7: _migration_7_period_closing_controls,
     8: _migration_8_app_settings,
     9: _migration_9_teacher_management,
+    10: _migration_10_student_leaves,
 }
 
 

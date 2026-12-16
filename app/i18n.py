@@ -928,6 +928,74 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "Web search provider": {"ps": "د وېب لټون برابرونکی", "fa": "ارائه‌دهنده جستجوی وب"},
     "Whisper model folder": {"ps": "د Whisper ماډل پوښۍ", "fa": "پوشه مدل Whisper"},
     "You": {"ps": "تاسې", "fa": "شما"},
+    # --- Complete Attendance Management (v10) ---
+    "Active teachers: {total} — Already recorded: {recorded}": {
+        "ps": "فعال ښوونکي: {total} — مخکې ثبت شوي: {recorded}",
+        "fa": "اساتید فعال: {total} — قبلاً ثبت‌شده: {recorded}",
+    },
+    "Add policy": {"ps": "تګلاره اضافه کړه", "fa": "افزودن پالیسی"},
+    "Alert": {"ps": "خبرداری", "fa": "هشدار"},
+    "Alerts and fines preview": {
+        "ps": "خبرداري او د جریمې مخکتنه",
+        "fa": "هشدارها و پیش‌نمایش جریمه",
+    },
+    "Approving a leave marks uncovered enrollment days as Approved leave automatically.": {
+        "ps": "د رخصتۍ تایید ناثبت شوې ورځې په اتومات ډول د تایید شوې رخصتۍ په توګه نښه کوي.",
+        "fa": "تأیید رخصتی روزهای ثبت‌نشده را به‌طور خودکار به‌عنوان رخصتی تأییدشده ثبت می‌کند.",
+    },
+    "Attendance policies": {"ps": "د حاضري تګلارې", "fa": "پالیسی‌های حاضری"},
+    "Attendance policy": {"ps": "د حاضري تګلاره", "fa": "پالیسی حاضری"},
+    "Cancel leave": {"ps": "رخصتي لغوه کړه", "fa": "لغو رخصتی"},
+    "Close policy": {"ps": "تګلاره وتړه", "fa": "بستن پالیسی"},
+    "Currency": {"ps": "اسعار", "fa": "ارز"},
+    "Estimated fine": {"ps": "اټکل شوې جریمه", "fa": "جریمه تخمینی"},
+    "Late fine": {"ps": "د ناوخت راتګ جریمه", "fa": "جریمه تأخیر"},
+    "Leave approved. Filled {count} attendance day(s).": {
+        "ps": "رخصتي تایید شوه. {count} د حاضري ورځې ډکې شوې.",
+        "fa": "رخصتی تأیید شد. {count} روز حاضری ثبت گردید.",
+    },
+    "Legend: P = Present, L = Late, A = Absent, AL = Approved leave, UA = Unapproved absence": {
+        "ps": "لارښود: P = حاضر، L = ناوخته، A = غیرحاضر، AL = تایید شوې رخصتي، UA = بې‌اجازې غیرحاضري",
+        "fa": "راهنما: P = حاضر، L = تأخیر، A = غایب، AL = رخصتی تأییدشده، UA = غیابت بدون اجازه",
+    },
+    "Low attendance alerts": {"ps": "د ټیټې حاضري خبرداري", "fa": "هشدارهای حاضری پایین"},
+    "Low attendance threshold": {"ps": "د ټیټې حاضري حد", "fa": "آستانه حاضری پایین"},
+    "Low rate": {"ps": "ټیټه سلنه", "fa": "فیصدی پایین"},
+    "Mark all absent": {"ps": "ټول غیرحاضر کړه", "fa": "همه را غایب کن"},
+    "Mark all late": {"ps": "ټول ناوخته کړه", "fa": "همه را تأخیر کن"},
+    "Min unapproved absences": {"ps": "د بې‌اجازې غیرحاضریو لږترلږه حد", "fa": "حداقل غیابت‌های بدون اجازه"},
+    "Monthly matrix": {"ps": "میاشتنی جدول", "fa": "جدول ماهانه"},
+    "Open": {"ps": "خلاص", "fa": "باز"},
+    "Policies": {"ps": "تګلارې", "fa": "پالیسی‌ها"},
+    "Policies define effective-dated fine previews only and never alter fee ledgers or salaries automatically.": {
+        "ps": "تګلارې یوازې د جریمې مخکتنه ټاکي او هېڅکله د فیس لیجر یا معاشونه په اتومات ډول نه بدلوي.",
+        "fa": "پالیسی‌ها فقط پیش‌نمایش جریمه را مشخص می‌کنند و هرگز دفتر کل فیس یا معاشات را خودکار تغییر نمی‌دهند.",
+    },
+    "Policy fine preview (read-only)": {
+        "ps": "د تګلارې د جریمې مخکتنه (یوازې لوستل)",
+        "fa": "پیش‌نمایش جریمه پالیسی (فقط خواندنی)",
+    },
+    "Read-only preview (never posts fee charges automatically). Total: {totals} — Unmatched days: {unmatched}": {
+        "ps": "یوازې د لوستلو مخکتنه (هېڅکله په اتومات ډول فیس نه اضافه کوي). مجموعه: {totals} — بې‌تګلارې ورځې: {unmatched}",
+        "fa": "پیش‌نمایش فقط خواندنی (هرگز فیس را خودکار ثبت نمی‌کند). مجموع: {totals} — روزهای بدون پالیسی: {unmatched}",
+    },
+    "Saved attendance for {count} teacher(s).": {
+        "ps": "د {count} ښوونکي/ښوونکو حاضري ثبت شوه.",
+        "fa": "حاضری برای {count} استاد ثبت شد.",
+    },
+    "Search code, name, father name…": {
+        "ps": "کوډ، نوم، د پلار نوم ولټوئ…",
+        "fa": "جستجوی کود، نام، نام پدر…",
+    },
+    "Select a policy first.": {
+        "ps": "لومړی یوه تګلاره وټاکئ.",
+        "fa": "ابتدا یک پالیسی انتخاب کنید.",
+    },
+    "Set end date": {"ps": "د پای نېټه وټاکئ", "fa": "تعیین تاریخ پایان"},
+    "Student leaves": {"ps": "د زده‌کوونکو رخصتۍ", "fa": "رخصتی‌های شاگردان"},
+    "Teacher summary": {"ps": "د ښوونکو لنډیز", "fa": "خلاصه اساتید"},
+    "Unapproved absence fine": {"ps": "د بې‌اجازې غیرحاضري جریمه", "fa": "جریمه غیابت بدون اجازه"},
+    "Unapproved limit": {"ps": "د بې‌اجازې غیرحاضري حد", "fa": "حد غیابت بدون اجازه"},
 }
 
 

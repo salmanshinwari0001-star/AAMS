@@ -47,6 +47,7 @@ from app.student_service import (
     search_students,
 )
 from app.ui.ai.ai_main_window import AIMainWindow
+from app.ui.attendance_policy_window import AttendancePolicyWindow
 from app.ui.fee_window import FeeWindow
 from app.ui.finance_transactions_window import FinanceTransactionsWindow
 from app.ui.finance_window import FinanceWindow
@@ -257,6 +258,7 @@ class MainWindow(QMainWindow):
         ("Deactivate", "deactivate"),
         ("Guardians / courses", "open_relations"),
         ("Student attendance", "open_student_attendance"),
+        ("Attendance policies", "open_attendance_policies"),
         ("Fee management", "open_fees"),
         ("Programs / Courses", "open_program_courses"),
         ("Center Financial Overview", "open_finance"),
@@ -348,7 +350,8 @@ class MainWindow(QMainWindow):
         i18n.save_language(code)
         i18n.apply_language(QApplication.instance())
         self.retranslate()
-        for attr in ("relations_window", "student_attendance_window", "fee_window",
+        for attr in ("relations_window", "student_attendance_window", "attendance_policy_window",
+                     "fee_window",
                      "finance_window", "finance_transactions_window",
                      "program_course_window", "monthly_close_window",
                      "teacher_registration_window", "teacher_profile_window",
@@ -520,6 +523,10 @@ class MainWindow(QMainWindow):
     def open_student_attendance(self):
         self.student_attendance_window = StudentAttendanceWindow(self)
         self.student_attendance_window.show()
+
+    def open_attendance_policies(self):
+        self.attendance_policy_window = AttendancePolicyWindow(self)
+        self.attendance_policy_window.show()
 
     def open_fees(self):
         self.fee_window = FeeWindow(self)

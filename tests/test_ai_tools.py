@@ -66,6 +66,11 @@ def test_read_only_tools_across_all_aams_modules():
     assert reg.invoke("list_teacher_salaries", {})["status"] == "ok"
     assert reg.invoke("get_student_attendance_summary", {})["data"]["PRESENT"] == 1
     assert reg.invoke("get_teacher_attendance_summary", {})["data"]["PRESENT"] == 1
+    assert reg.invoke("get_student_low_attendance_alerts", {})["status"] == "ok"
+    assert reg.invoke("list_attendance_policies", {})["status"] == "ok"
+    assert reg.invoke("preview_attendance_fines", {})["data"]["read_only_preview"] is True
+    assert reg.invoke("list_student_leaves", {})["status"] == "ok"
+    assert reg.invoke("list_teacher_leaves", {})["status"] == "ok"
     exams = reg.invoke("get_exams_and_certificates_status", {})["data"]
     assert exams["exams_enabled"] is False and exams["certificates_enabled"] is False
 
@@ -81,6 +86,22 @@ def test_write_tools_never_execute_directly_from_llm():
     # Confirm database was NOT mutated before human approval.
     from app.student_service import search_students
     assert search_students("Queued") == []
+
+    leave_res = reg.invoke(
+        "propose_request_student_leave",
+        {"enrollment_id": 1, "leave_type": "SICK", "start_date": "2026-03-01", "end_date": "2026-03-02", "reason": "Flu"},
+    )
+    assert leave_res["status"] == "approval_required"
+    t_att_res = reg.invoke(
+        "propose_record_teacher_attendance",
+        {"teacher_id": 1, "attendance_date": "2026-03-01", "status": "PRESENT"},
+    )
+    assert t_att_res["status"] == "approval_required"
+    t_lv_res = reg.invoke(
+        "propose_request_teacher_leave",
+        {"teacher_id": 1, "leave_type": "ANNUAL", "start_date": "2026-03-01", "end_date": "2026-03-02", "reason": "Travel"},
+    )
+    assert t_lv_res["status"] == "approval_required"
 
 
 def test_forbidden_tools_do_not_exist_in_registry():

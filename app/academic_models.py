@@ -363,6 +363,33 @@ class StudentAttendance(Base):
     created_at: Mapped[str] = mapped_column(String, nullable=False)
 
 
+class StudentLeave(Base):
+    __tablename__ = "student_leaves"
+    __table_args__ = (
+        CheckConstraint("leave_type IN ('ANNUAL','SICK','EMERGENCY','UNPAID','OTHER')", name="ck_student_leave_type"),
+        CheckConstraint("end_date >= start_date", name="ck_student_leave_dates"),
+        CheckConstraint("status IN ('PENDING','APPROVED','REJECTED','CANCELLED')", name="ck_student_leave_status"),
+        CheckConstraint("length(trim(reason)) > 0", name="ck_student_leave_reason"),
+        Index("ix_student_leaves_enrollment", "enrollment_id", "start_date"),
+        Index("ix_student_leaves_status", "status"),
+    )
+    leave_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enrollment_id: Mapped[int] = mapped_column(
+        ForeignKey("student_enrollments.enrollment_id", ondelete="RESTRICT", onupdate="RESTRICT"),
+        nullable=False,
+    )
+    leave_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    start_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    end_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="PENDING")
+    requested_at: Mapped[str] = mapped_column(String, nullable=False)
+    requested_by: Mapped[str | None] = mapped_column(String(120))
+    decided_at: Mapped[str | None] = mapped_column(String)
+    decided_by: Mapped[str | None] = mapped_column(String(120))
+    decision_note: Mapped[str | None] = mapped_column(Text)
+
+
 class TeacherAttendance(Base):
     __tablename__ = "teacher_attendance"
     __table_args__ = (

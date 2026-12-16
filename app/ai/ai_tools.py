@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import (
+    attendance_policy_service,
     course_service,
     fee_service,
     finance_service,
@@ -27,6 +28,7 @@ from app.ai import database_manager, web_search_service
 from app.ai.ai_security import wrap_untrusted_content
 from app.ai.tool_registry import AIToolSpec, ToolRegistry
 from app.finance_service import _afn
+from app.migration_service import CURRENT_SCHEMA_VERSION
 from app.validation.student_schema import StudentInput
 
 # --------------------------------------------------------------------------- Pydantic arg schemas
@@ -128,6 +130,56 @@ class ProposeStudentAttendanceArgs(BaseModel):
     attendance_date: str = Field(description="YYYY-MM-DD")
     status: Literal["PRESENT", "ABSENT", "LATE", "APPROVED_LEAVE", "UNAPPROVED_ABSENCE"]
     remarks: str = Field(default="", max_length=300)
+
+
+class ProposeTeacherAttendanceArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    teacher_id: int = Field(ge=1)
+    attendance_date: str = Field(description="YYYY-MM-DD")
+    status: Literal["PRESENT", "ABSENT", "LATE", "APPROVED_LEAVE", "UNAPPROVED_ABSENCE"]
+    remarks: str = Field(default="", max_length=300)
+
+
+class LowAttendanceAlertsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    threshold_percent: float = Field(default=75.0, ge=0.0, le=100.0)
+    min_unapproved: int = Field(default=3, ge=0, le=365)
+    program_id: int | None = Field(default=None, ge=1)
+    offering_id: int | None = Field(default=None, ge=1)
+    start_date: str | None = None
+    end_date: str | None = None
+
+
+class FinesPreviewArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    start_date: str | None = None
+    end_date: str | None = None
+    program_id: int | None = Field(default=None, ge=1)
+    offering_id: int | None = Field(default=None, ge=1)
+    teacher_id: int | None = Field(default=None, ge=1)
+
+
+class ListLeavesArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["PENDING", "APPROVED", "REJECTED", "CANCELLED"] | None = None
+
+
+class ProposeStudentLeaveArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enrollment_id: int = Field(ge=1)
+    leave_type: Literal["ANNUAL", "SICK", "EMERGENCY", "UNPAID", "OTHER"]
+    start_date: str = Field(description="YYYY-MM-DD")
+    end_date: str = Field(description="YYYY-MM-DD")
+    reason: str = Field(min_length=2, max_length=300)
+
+
+class ProposeTeacherLeaveArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    teacher_id: int = Field(ge=1)
+    leave_type: Literal["ANNUAL", "SICK", "EMERGENCY", "UNPAID", "OTHER"]
+    start_date: str = Field(description="YYYY-MM-DD")
+    end_date: str = Field(description="YYYY-MM-DD")
+    reason: str = Field(min_length=2, max_length=300)
 
 
 class ProposeExpenseArgs(BaseModel):
@@ -414,13 +466,102 @@ def _get_teacher_attendance_summary(args: TeacherAttendanceArgs, _actor: str) ->
     )
 
 
+def _get_student_low_attendance_alerts(args: LowAttendanceAlertsArgs, _actor: str) -> dict[str, Any]:
+    alerts = student_attendance_service.low_attendance_alerts(
+        threshold_percent=args.threshold_percent,
+        min_unapproved=args.min_unapproved,
+        offering_id=args.offering_id,
+        program_id=args.program_id,
+        start_date=args.start_date,
+        end_date=args.end_date,
+    )
+    return {
+        "count": len(alerts),
+        "alerts": [
+            {
+                "student_code": a["student"].student_code,
+                "name": f"{a['student'].first_name} {a['student'].last_name or ''}".strip(),
+                "total_days": a["TOTAL"],
+                "rate_percent": a["RATE_PERCENT"],
+                "unapproved_absences": a["UNAPPROVED_ABSENCE"],
+                "reasons": a["alert_reasons"],
+            }
+            for a in alerts[:50]
+        ],
+    }
+
+
+def _list_attendance_policies(_args: EmptyArgs, _actor: str) -> dict[str, Any]:
+    rows = attendance_policy_service.list_policies()
+    return {
+        "count": len(rows),
+        "policies": [
+            {
+                "policy_id": p.policy_id,
+                "effective_from": p.effective_from,
+                "effective_to": p.effective_to,
+                "unapproved_absence_fine": attendance_policy_service.major_text(p.unapproved_absence_fine_minor),
+                "late_fine": attendance_policy_service.major_text(p.late_fine_minor),
+                "currency_code": p.currency_code,
+            }
+            for p in rows
+        ],
+    }
+
+
+def _preview_attendance_fines(args: FinesPreviewArgs, _actor: str) -> dict[str, Any]:
+    students = attendance_policy_service.calculate_student_fines_preview(
+        args.start_date, args.end_date, program_id=args.program_id, offering_id=args.offering_id
+    )
+    teachers = attendance_policy_service.calculate_teacher_fines_preview(
+        args.start_date, args.end_date, teacher_id=args.teacher_id
+    )
+    return {"read_only_preview": True, "students": students, "teachers": teachers}
+
+
+def _list_student_leaves(args: ListLeavesArgs, _actor: str) -> dict[str, Any]:
+    rows = student_attendance_service.list_student_leaves(status=args.status)
+    return {
+        "count": len(rows),
+        "leaves": [
+            {
+                "leave_id": r["leave"].leave_id,
+                "student_code": r["student"].student_code,
+                "leave_type": r["leave"].leave_type,
+                "start_date": r["leave"].start_date,
+                "end_date": r["leave"].end_date,
+                "status": r["leave"].status,
+            }
+            for r in rows[:50]
+        ],
+    }
+
+
+def _list_teacher_leaves(args: ListLeavesArgs, _actor: str) -> dict[str, Any]:
+    rows = teacher_service.list_leaves(status=args.status)
+    return {
+        "count": len(rows),
+        "leaves": [
+            {
+                "leave_id": lv.leave_id,
+                "teacher_id": lv.teacher_id,
+                "leave_type": lv.leave_type,
+                "start_date": lv.start_date,
+                "end_date": lv.end_date,
+                "status": lv.status,
+            }
+            for lv in rows[:50]
+        ],
+    }
+
+
 def _get_exams_and_certificates_status(_args: EmptyArgs, _actor: str) -> dict[str, Any]:
     return {
         "exams_enabled": False,
         "certificates_enabled": False,
         "message": (
             "Exams and Certificates modules are documented in EXAM_CERTIFICATE_BACKUP_SETTINGS_DESIGN.py "
-            "but their database tables and services are not yet implemented in schema version 9."
+            f"but their database tables and services are not yet implemented in schema version {CURRENT_SCHEMA_VERSION}."
         ),
     }
 
@@ -462,6 +603,27 @@ def _exec_record_student_attendance(args: ProposeStudentAttendanceArgs, actor: s
         args.enrollment_id, args.attendance_date, args.status, remarks=args.remarks, actor=actor
     )
     return {"attendance_id": att_id, "status": args.status, "date": args.attendance_date}
+
+
+def _exec_record_teacher_attendance(args: ProposeTeacherAttendanceArgs, actor: str) -> dict[str, Any]:
+    att_id = teacher_service.record_attendance(
+        args.teacher_id, args.attendance_date, args.status, remarks=args.remarks, actor=actor
+    )
+    return {"attendance_id": att_id, "status": args.status, "date": args.attendance_date}
+
+
+def _exec_request_student_leave(args: ProposeStudentLeaveArgs, actor: str) -> dict[str, Any]:
+    leave_id = student_attendance_service.request_student_leave(
+        args.enrollment_id, args.leave_type, args.start_date, args.end_date, args.reason, actor=actor
+    )
+    return {"leave_id": leave_id, "status": "PENDING"}
+
+
+def _exec_request_teacher_leave(args: ProposeTeacherLeaveArgs, actor: str) -> dict[str, Any]:
+    leave_id = teacher_service.request_leave(
+        args.teacher_id, args.leave_type, args.start_date, args.end_date, args.reason, actor=actor
+    )
+    return {"leave_id": leave_id, "status": "PENDING"}
 
 
 def _exec_create_expense(args: ProposeExpenseArgs, actor: str) -> dict[str, Any]:
@@ -547,6 +709,16 @@ def _build_default_registry() -> ToolRegistry:
                    "Attendance", "read", AttendanceSummaryArgs, _get_student_attendance_summary),
         AIToolSpec("get_teacher_attendance_summary", "Get teacher attendance counts for a date range.",
                    "Attendance", "read", TeacherAttendanceArgs, _get_teacher_attendance_summary),
+        AIToolSpec("get_student_low_attendance_alerts", "List active students below attendance threshold or over unapproved absence limit.",
+                   "Attendance", "read", LowAttendanceAlertsArgs, _get_student_low_attendance_alerts),
+        AIToolSpec("list_attendance_policies", "List effective-dated attendance fine policies.",
+                   "Attendance", "read", EmptyArgs, _list_attendance_policies),
+        AIToolSpec("preview_attendance_fines", "Read-only preview of student/teacher policy fines (never posts charges).",
+                   "Attendance", "read", FinesPreviewArgs, _preview_attendance_fines),
+        AIToolSpec("list_student_leaves", "List student leave requests filtered by status.",
+                   "Attendance", "read", ListLeavesArgs, _list_student_leaves),
+        AIToolSpec("list_teacher_leaves", "List teacher leave requests filtered by status.",
+                   "Attendance", "read", ListLeavesArgs, _list_teacher_leaves),
         AIToolSpec("get_exams_and_certificates_status", "Report implementation status of Exams and Certificates modules.",
                    "Exams & Certificates", "read", EmptyArgs, _get_exams_and_certificates_status),
         AIToolSpec("get_database_inventory", "Return privacy-safe database integrity, schema version, and table counts.",
@@ -571,6 +743,15 @@ def _build_default_registry() -> ToolRegistry:
         AIToolSpec("propose_record_student_attendance", "Propose recording student attendance (requires approval).",
                    "Attendance", "write", ProposeStudentAttendanceArgs, _exec_record_student_attendance,
                    preview_builder=lambda a: f"Record student attendance: enrollment={a.enrollment_id} date={a.attendance_date} status={a.status} remarks={a.remarks}"),
+        AIToolSpec("propose_record_teacher_attendance", "Propose recording teacher attendance (requires approval).",
+                   "Attendance", "write", ProposeTeacherAttendanceArgs, _exec_record_teacher_attendance,
+                   preview_builder=lambda a: f"Record teacher attendance: teacher={a.teacher_id} date={a.attendance_date} status={a.status} remarks={a.remarks}"),
+        AIToolSpec("propose_request_student_leave", "Propose submitting a student leave request (requires approval).",
+                   "Attendance", "write", ProposeStudentLeaveArgs, _exec_request_student_leave,
+                   preview_builder=lambda a: f"Request student leave: enrollment={a.enrollment_id} {a.leave_type} {a.start_date}..{a.end_date} ({a.reason})"),
+        AIToolSpec("propose_request_teacher_leave", "Propose submitting a teacher leave request (requires approval).",
+                   "Attendance", "write", ProposeTeacherLeaveArgs, _exec_request_teacher_leave,
+                   preview_builder=lambda a: f"Request teacher leave: teacher={a.teacher_id} {a.leave_type} {a.start_date}..{a.end_date} ({a.reason})"),
         AIToolSpec("propose_create_expense", "Propose recording an expense in an open period (requires administrator approval).",
                    "Finance", "admin_write", ProposeExpenseArgs, _exec_create_expense,
                    preview_builder=lambda a: f"Create expense ({a.status}): {a.amount} AFN on {a.incurred_on} — {a.description}"),

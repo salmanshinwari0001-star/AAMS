@@ -10,6 +10,7 @@ Money stays integer AFN pul; commission percentages are stored as basis points
 """
 from __future__ import annotations
 
+import calendar
 import hashlib
 import mimetypes
 import re
@@ -18,7 +19,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.academic_models import (
@@ -760,8 +761,119 @@ def record_attendance(teacher_id: int, attendance_date: str, status: str,
         return row.attendance_id
 
 
+def record_bulk_attendance(
+    entries: list[dict],
+    attendance_date: str,
+    actor: str | None = None,
+) -> int:
+    """Atomically save daily attendance for multiple teachers."""
+    day = _parse_date(attendance_date, "Attendance date").isoformat()
+    if day > _today():
+        raise TeacherError("Attendance cannot be recorded for a future date.")
+    if not entries:
+        raise TeacherError("Add at least one teacher attendance entry.")
+    seen: set[int] = set()
+    validated: list[tuple[int, str, str | None]] = []
+    for entry in entries:
+        teacher_id = int(entry["teacher_id"])
+        if teacher_id in seen:
+            raise TeacherError("Duplicate teacher in roll call batch.")
+        seen.add(teacher_id)
+        status = (entry.get("status") or "").strip().upper()
+        if status not in ATTENDANCE_STATUSES:
+            raise TeacherError("Choose a valid attendance status.")
+        validated.append((teacher_id, status, entry.get("remarks")))
+    with SessionLocal.begin() as db:
+        for teacher_id, status, remarks in validated:
+            if db.get(Teacher, teacher_id) is None:
+                raise TeacherError("Teacher not found.")
+            row = db.scalar(select(TeacherAttendance).where(
+                TeacherAttendance.teacher_id == teacher_id,
+                TeacherAttendance.attendance_date == day,
+            ))
+            cleaned = (remarks or "").strip() or None
+            if row:
+                row.status = status
+                row.remarks = cleaned
+                action = "UPDATE_TEACHER_ATTENDANCE"
+            else:
+                row = TeacherAttendance(
+                    teacher_id=teacher_id,
+                    attendance_date=day,
+                    status=status,
+                    remarks=cleaned,
+                    created_at=_now(),
+                )
+                db.add(row)
+                action = "RECORD_TEACHER_ATTENDANCE"
+            db.flush()
+            _audit(db, action, "teacher_attendance", row.attendance_id, actor,
+                   f"teacher={teacher_id}; {day}: {status}")
+    return len(validated)
+
+
+def delete_attendance(
+    attendance_id: int,
+    actor: str | None = None,
+    reason: str | None = None,
+) -> None:
+    """Delete a teacher attendance row and record the deletion in the audit log."""
+    with SessionLocal.begin() as db:
+        row = db.get(TeacherAttendance, attendance_id)
+        if row is None:
+            raise TeacherError("Attendance record not found.")
+        detail = f"teacher={row.teacher_id}; {row.attendance_date}: {row.status}"
+        if (reason or "").strip():
+            detail += f"; {(reason or '').strip()}"
+        db.delete(row)
+        db.flush()
+        _audit(db, "DELETE_TEACHER_ATTENDANCE", "teacher_attendance", attendance_id, actor, detail)
+
+
+def teacher_attendance_roster_for_date(
+    attendance_date: str,
+    query: str | None = None,
+    include_inactive: bool = False,
+) -> list[dict]:
+    """Return teachers paired with any saved attendance record for `attendance_date`."""
+    day = _parse_date(attendance_date, "Attendance date").isoformat()
+    needle = (query or "").strip()
+    with SessionLocal() as db:
+        stmt = (
+            select(Teacher, TeacherAttendance)
+            .outerjoin(
+                TeacherAttendance,
+                (TeacherAttendance.teacher_id == Teacher.teacher_id)
+                & (TeacherAttendance.attendance_date == day),
+            )
+        )
+        if not include_inactive:
+            stmt = stmt.where(Teacher.status == "Active")
+        if needle:
+            pattern = f"%{needle}%"
+            stmt = stmt.where(or_(
+                Teacher.teacher_code.ilike(pattern),
+                Teacher.first_name.ilike(pattern),
+                Teacher.last_name.ilike(pattern),
+            ))
+        rows = db.execute(stmt.order_by(Teacher.teacher_code.asc())).all()
+        return [
+            {
+                "teacher": teacher,
+                "attendance": attendance,
+                "status": attendance.status if attendance else None,
+                "remarks": attendance.remarks or "" if attendance else "",
+            }
+            for teacher, attendance in rows
+        ]
+
+
 def list_attendance(teacher_id: int | None = None, start_date: str | None = None,
-                    end_date: str | None = None, limit: int | None = None) -> list[TeacherAttendance]:
+                    end_date: str | None = None, status: str | None = None,
+                    limit: int | None = None) -> list[TeacherAttendance]:
+    code = (status or "").strip().upper() or None
+    if code and code not in ATTENDANCE_STATUSES:
+        raise TeacherError("Choose a valid attendance status.")
     with SessionLocal() as db:
         stmt = select(TeacherAttendance)
         if teacher_id is not None:
@@ -770,6 +882,8 @@ def list_attendance(teacher_id: int | None = None, start_date: str | None = None
             stmt = stmt.where(TeacherAttendance.attendance_date >= _parse_date(start_date, "Start date").isoformat())
         if end_date:
             stmt = stmt.where(TeacherAttendance.attendance_date <= _parse_date(end_date, "End date").isoformat())
+        if code:
+            stmt = stmt.where(TeacherAttendance.status == code)
         stmt = stmt.order_by(TeacherAttendance.attendance_date.desc(), TeacherAttendance.attendance_id.desc())
         if limit:
             stmt = stmt.limit(int(limit))
@@ -790,6 +904,152 @@ def attendance_summary(teacher_id: int | None = None, start_date: str | None = N
         result = {status: counts.get(status, 0) for status in ATTENDANCE_STATUSES}
         result["TOTAL"] = sum(result.values())
         return result
+
+
+def teacher_attendance_breakdown(
+    start_date: str | None = None,
+    end_date: str | None = None,
+    query: str | None = None,
+    include_inactive: bool = False,
+) -> list[dict]:
+    """Per-teacher attendance totals and `(PRESENT + LATE) / TOTAL` rate percent."""
+    start = _parse_date(start_date, "Start date").isoformat() if start_date else None
+    end = _parse_date(end_date, "End date").isoformat() if end_date else None
+    if start and end and end < start:
+        raise TeacherError("End date cannot precede start date.")
+    needle = (query or "").strip()
+    with SessionLocal() as db:
+        t_stmt = select(Teacher)
+        if not include_inactive:
+            t_stmt = t_stmt.where(Teacher.status == "Active")
+        if needle:
+            pattern = f"%{needle}%"
+            t_stmt = t_stmt.where(or_(
+                Teacher.teacher_code.ilike(pattern),
+                Teacher.first_name.ilike(pattern),
+                Teacher.last_name.ilike(pattern),
+            ))
+        teachers = list(db.scalars(t_stmt.order_by(Teacher.teacher_code.asc())).all())
+        c_stmt = select(TeacherAttendance.teacher_id, TeacherAttendance.status, func.count()).group_by(
+            TeacherAttendance.teacher_id, TeacherAttendance.status
+        )
+        if start:
+            c_stmt = c_stmt.where(TeacherAttendance.attendance_date >= start)
+        if end:
+            c_stmt = c_stmt.where(TeacherAttendance.attendance_date <= end)
+        grouped: dict[int, dict[str, int]] = {}
+        for tid, status_name, count in db.execute(c_stmt).all():
+            grouped.setdefault(tid, {})[status_name] = int(count)
+    rows = []
+    for teacher in teachers:
+        counts = grouped.get(teacher.teacher_id, {})
+        bucket = {s: counts.get(s, 0) for s in ATTENDANCE_STATUSES}
+        total = sum(bucket.values())
+        attended = bucket["PRESENT"] + bucket["LATE"]
+        bucket["TOTAL"] = total
+        bucket["RATE_PERCENT"] = round((attended * 100.0) / total, 1) if total > 0 else 0.0
+        rows.append({"teacher": teacher, **bucket})
+    return rows
+
+
+def teacher_monthly_matrix(
+    year: int,
+    month: int,
+    *,
+    query: str | None = None,
+    include_inactive: bool = False,
+) -> dict:
+    """Return a monthly calendar grid of teacher attendance codes (`P`/`A`/`L`/`AL`/`UA`)."""
+    short_codes = {
+        "PRESENT": "P",
+        "ABSENT": "A",
+        "LATE": "L",
+        "APPROVED_LEAVE": "AL",
+        "UNAPPROVED_ABSENCE": "UA",
+    }
+    if not (1 <= int(month) <= 12) or not (1900 <= int(year) <= 2200):
+        raise TeacherError("Choose a valid year and month.")
+    yr, mo = int(year), int(month)
+    last_day = calendar.monthrange(yr, mo)[1]
+    start = f"{yr:04d}-{mo:02d}-01"
+    end = f"{yr:04d}-{mo:02d}-{last_day:02d}"
+    days = [f"{yr:04d}-{mo:02d}-{d:02d}" for d in range(1, last_day + 1)]
+    needle = (query or "").strip()
+    with SessionLocal() as db:
+        t_stmt = select(Teacher)
+        if not include_inactive:
+            t_stmt = t_stmt.where(Teacher.status == "Active")
+        if needle:
+            pattern = f"%{needle}%"
+            t_stmt = t_stmt.where(or_(
+                Teacher.teacher_code.ilike(pattern),
+                Teacher.first_name.ilike(pattern),
+                Teacher.last_name.ilike(pattern),
+            ))
+        teachers = list(db.scalars(t_stmt.order_by(Teacher.teacher_code.asc())).all())
+        ids = [t.teacher_id for t in teachers]
+        cell_map: dict[int, dict[str, str]] = {}
+        if ids:
+            for row in db.scalars(select(TeacherAttendance).where(
+                TeacherAttendance.teacher_id.in_(ids),
+                TeacherAttendance.attendance_date >= start,
+                TeacherAttendance.attendance_date <= end,
+            )).all():
+                cell_map.setdefault(row.teacher_id, {})[row.attendance_date] = row.status
+    day_present = {d: 0 for d in days}
+    day_recorded = {d: 0 for d in days}
+    matrix_rows = []
+    for teacher in teachers:
+        by_day = cell_map.get(teacher.teacher_id, {})
+        codes = [short_codes.get(by_day[d], "") if d in by_day else "" for d in days]
+        counts = {s: 0 for s in ATTENDANCE_STATUSES}
+        for d in days:
+            st = by_day.get(d)
+            if st:
+                counts[st] += 1
+                day_recorded[d] += 1
+                if st in ("PRESENT", "LATE"):
+                    day_present[d] += 1
+        total = sum(counts.values())
+        attended = counts["PRESENT"] + counts["LATE"]
+        matrix_rows.append({
+            "teacher": teacher,
+            "codes": codes,
+            "by_day": by_day,
+            **counts,
+            "TOTAL": total,
+            "RATE_PERCENT": round((attended * 100.0) / total, 1) if total > 0 else 0.0,
+        })
+    return {
+        "year": yr,
+        "month": mo,
+        "days": days,
+        "rows": matrix_rows,
+        "daily_present": [day_present[d] for d in days],
+        "daily_recorded": [day_recorded[d] for d in days],
+    }
+
+
+def teacher_low_attendance_alerts(
+    *,
+    threshold_percent: float = 75.0,
+    min_unapproved: int = 3,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> list[dict]:
+    """Flag active teachers below `threshold_percent` or with `>= min_unapproved` absences."""
+    rows = teacher_attendance_breakdown(start_date=start_date, end_date=end_date, include_inactive=False)
+    alerts = []
+    for row in rows:
+        reasons = []
+        if row["TOTAL"] > 0 and row["RATE_PERCENT"] < float(threshold_percent):
+            reasons.append("LOW_RATE")
+        if min_unapproved > 0 and row["UNAPPROVED_ABSENCE"] >= int(min_unapproved):
+            reasons.append("UNAPPROVED_LIMIT")
+        if reasons:
+            alerts.append({**row, "alert_reasons": reasons})
+    alerts.sort(key=lambda r: (r["RATE_PERCENT"], -r["UNAPPROVED_ABSENCE"]))
+    return alerts
 
 
 # ---------------------------------------------------------------- leaves
@@ -817,6 +1077,16 @@ def request_leave(teacher_id: int, leave_type: str, start_date: str, end_date: s
     with SessionLocal.begin() as db:
         if db.get(Teacher, teacher_id) is None:
             raise TeacherError("Teacher not found.")
+        active_leaves = list(db.scalars(select(TeacherLeave).where(
+            TeacherLeave.teacher_id == teacher_id,
+            TeacherLeave.status.in_(("PENDING", "APPROVED")),
+        )).all())
+        for existing in active_leaves:
+            if not (end < existing.start_date or existing.end_date < start):
+                raise TeacherError(
+                    f"Leave dates overlap an existing {existing.status.lower()} request "
+                    f"({existing.start_date}..{existing.end_date})."
+                )
         row = TeacherLeave(teacher_id=teacher_id, leave_type=kind, start_date=start, end_date=end,
                            reason=reason, status="PENDING", requested_at=_now(),
                            requested_by=(actor or "Administrator").strip() or "Administrator")

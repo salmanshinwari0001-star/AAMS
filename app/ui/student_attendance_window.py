@@ -1,21 +1,26 @@
-"""PySide6 student attendance window: daily roll call, history and summaries."""
+"""PySide6 student attendance window: roll call, records, summary, matrix, leaves and alerts."""
 from __future__ import annotations
 
 from typing import ClassVar
 
 from PySide6.QtCore import QDate, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDateEdit,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -24,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import attendance_policy_service as policy_svc
 from app import i18n
 from app import student_attendance_service as svc
 
@@ -33,6 +39,20 @@ STATUS_LABELS = {
     "LATE": "Late",
     "APPROVED_LEAVE": "Approved leave",
     "UNAPPROVED_ABSENCE": "Unapproved absence",
+}
+LEAVE_TYPE_LABELS = {
+    "ANNUAL": "Annual",
+    "SICK": "Sick",
+    "EMERGENCY": "Emergency",
+    "UNPAID": "Unpaid",
+    "OTHER": "Other",
+}
+MATRIX_COLORS = {
+    "P": "#d4edda",
+    "L": "#fff3cd",
+    "A": "#f8d7da",
+    "AL": "#d1ecf1",
+    "UA": "#f5c6cb",
 }
 
 
@@ -113,8 +133,58 @@ class _StudentAttendanceDialog(QDialog):
         )
 
 
+class _StudentLeaveDialog(QDialog):
+    """Form dialog for submitting a student leave request."""
+
+    def __init__(self, parent, enrollments: list[dict]):
+        super().__init__(parent)
+        self.setWindowTitle(i18n.t("Request leave"))
+        self.setMinimumWidth(440)
+        form = QFormLayout(self)
+
+        self.enrollment_combo = QComboBox()
+        for entry in enrollments:
+            st = entry["student"]
+            enr = entry["enrollment"]
+            label = f"{st.student_code} — {_student_name(st)} ({_enrollment_label(entry['program'], entry['offering'])})"
+            self.enrollment_combo.addItem(label, enr.enrollment_id)
+        form.addRow(i18n.t("Enrollment"), self.enrollment_combo)
+
+        self.type_combo = QComboBox()
+        for code, key in LEAVE_TYPE_LABELS.items():
+            self.type_combo.addItem(i18n.t(key), code)
+        form.addRow(i18n.t("Leave type"), self.type_combo)
+
+        self.start_edit = QDateEdit(calendarPopup=True)
+        self.start_edit.setDate(QDate.currentDate())
+        form.addRow(i18n.t("Start date"), self.start_edit)
+
+        self.end_edit = QDateEdit(calendarPopup=True)
+        self.end_edit.setDate(QDate.currentDate())
+        form.addRow(i18n.t("End date"), self.end_edit)
+
+        self.reason_edit = QLineEdit()
+        form.addRow(i18n.t("Reason"), self.reason_edit)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setText(i18n.t("Save"))
+        buttons.button(QDialogButtonBox.Cancel).setText(i18n.t("Cancel"))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def values(self) -> tuple[int | None, str, str, str, str]:
+        return (
+            self.enrollment_combo.currentData(),
+            self.type_combo.currentData(),
+            self.start_edit.date().toString("yyyy-MM-dd"),
+            self.end_edit.date().toString("yyyy-MM-dd"),
+            self.reason_edit.text().strip(),
+        )
+
+
 class StudentAttendanceWindow(QDialog):
-    """Student attendance management: daily roll call, records and summaries."""
+    """Complete student attendance management across 6 tabs."""
 
     ROLL_HEADERS: ClassVar[list[str]] = [
         "Student code", "Student", "Program / Offering", "Recorded", "Status", "Remarks",
@@ -126,16 +196,37 @@ class StudentAttendanceWindow(QDialog):
         "Student code", "Student", "Program / Offering", "Total",
         "Present", "Late", "Absent", "Approved leave", "Unapproved absence", "Attendance %",
     ]
+    LEAVE_HEADERS: ClassVar[list[str]] = [
+        "Student code", "Student", "Program / Offering", "Type",
+        "Start date", "End date", "Status", "Reason", "Requested by", "Decided by",
+    ]
+    ALERT_HEADERS: ClassVar[list[str]] = [
+        "Student code", "Student", "Program / Offering", "Total",
+        "Attendance %", "Unapproved absence", "Alert",
+    ]
+    FINE_HEADERS: ClassVar[list[str]] = [
+        "Student code", "Student", "Program / Offering",
+        "Unapproved absence", "Late", "Currency", "Estimated fine",
+    ]
     TAB_KEYS: ClassVar[tuple[str, ...]] = (
-        "Daily roll call", "Attendance records", "Student summary",
+        "Daily roll call",
+        "Attendance records",
+        "Student summary",
+        "Monthly matrix",
+        "Student leaves",
+        "Alerts and fines preview",
     )
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.resize(1080, 650)
+        self.resize(1180, 700)
         self._roster_entries: list[dict] = []
         self._records: list[dict] = []
         self._summary_rows: list[dict] = []
+        self._matrix_data: dict = {"days": [], "rows": []}
+        self._leaves: list[dict] = []
+        self._alerts: list[dict] = []
+        self._fine_preview: dict = {"rows": [], "totals_by_currency": {}, "unmatched_days": 0}
 
         root = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -151,6 +242,14 @@ class StudentAttendanceWindow(QDialog):
         self.offering_filter.currentIndexChanged.connect(self.refresh)
         top.addWidget(self.offering_label)
         top.addWidget(self.offering_filter, 1)
+
+        self.student_search = QLineEdit()
+        self.student_search.textChanged.connect(self.refresh)
+        top.addWidget(self.student_search, 1)
+
+        self.include_inactive = QCheckBox()
+        self.include_inactive.stateChanged.connect(self.refresh)
+        top.addWidget(self.include_inactive)
 
         self.start_label = QLabel()
         self.start_date = QDateEdit(calendarPopup=True)
@@ -184,6 +283,12 @@ class StudentAttendanceWindow(QDialog):
         self.mark_all_button = QPushButton()
         self.mark_all_button.clicked.connect(self.mark_all_present)
         roll_bar.addWidget(self.mark_all_button)
+        self.mark_all_absent_button = QPushButton()
+        self.mark_all_absent_button.clicked.connect(lambda: self._mark_all_status("ABSENT"))
+        roll_bar.addWidget(self.mark_all_absent_button)
+        self.mark_all_late_button = QPushButton()
+        self.mark_all_late_button.clicked.connect(lambda: self._mark_all_status("LATE"))
+        roll_bar.addWidget(self.mark_all_late_button)
         self.save_roll_button = QPushButton()
         self.save_roll_button.clicked.connect(self.save_roll_call)
         roll_bar.addWidget(self.save_roll_button)
@@ -234,7 +339,10 @@ class StudentAttendanceWindow(QDialog):
         sum_bar = QHBoxLayout()
         self.export_summary_button = QPushButton()
         self.export_summary_button.clicked.connect(self.export_summary_csv)
+        self.export_summary_pdf_button = QPushButton()
+        self.export_summary_pdf_button.clicked.connect(self.export_summary_pdf)
         sum_bar.addWidget(self.export_summary_button)
+        sum_bar.addWidget(self.export_summary_pdf_button)
         sum_bar.addStretch(1)
         sum_layout.addLayout(sum_bar)
         self.summary_table = _table(self.SUMMARY_HEADERS)
@@ -242,6 +350,108 @@ class StudentAttendanceWindow(QDialog):
         self.summary_note = QLabel()
         sum_layout.addWidget(self.summary_note)
         self.tabs.addTab(sum_page, "")
+
+        # Tab 4: Monthly matrix
+        mat_page = QWidget()
+        mat_layout = QVBoxLayout(mat_page)
+        mat_bar = QHBoxLayout()
+        self.matrix_year_label = QLabel()
+        self.matrix_year = QSpinBox()
+        self.matrix_year.setRange(2000, 2100)
+        self.matrix_year.setValue(QDate.currentDate().year())
+        self.matrix_year.valueChanged.connect(self._refresh_matrix)
+        self.matrix_month_label = QLabel()
+        self.matrix_month = QSpinBox()
+        self.matrix_month.setRange(1, 12)
+        self.matrix_month.setValue(QDate.currentDate().month())
+        self.matrix_month.valueChanged.connect(self._refresh_matrix)
+        self.export_matrix_button = QPushButton()
+        self.export_matrix_button.clicked.connect(self.export_matrix_csv)
+        mat_bar.addWidget(self.matrix_year_label)
+        mat_bar.addWidget(self.matrix_year)
+        mat_bar.addWidget(self.matrix_month_label)
+        mat_bar.addWidget(self.matrix_month)
+        mat_bar.addWidget(self.export_matrix_button)
+        mat_bar.addStretch(1)
+        mat_layout.addLayout(mat_bar)
+        self.matrix_table = QTableWidget(0, 0)
+        self.matrix_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        mat_layout.addWidget(self.matrix_table, 1)
+        self.matrix_legend = QLabel()
+        mat_layout.addWidget(self.matrix_legend)
+        self.tabs.addTab(mat_page, "")
+
+        # Tab 5: Student leaves
+        leave_page = QWidget()
+        leave_layout = QVBoxLayout(leave_page)
+        leave_bar = QHBoxLayout()
+        self.leave_status_label = QLabel()
+        self.leave_status_filter = QComboBox()
+        self.leave_status_filter.addItem("", None)
+        for st_code in svc.LEAVE_STATUSES:
+            self.leave_status_filter.addItem("", st_code)
+        self.leave_status_filter.currentIndexChanged.connect(self._refresh_leaves)
+        leave_bar.addWidget(self.leave_status_label)
+        leave_bar.addWidget(self.leave_status_filter)
+        self.leave_buttons: dict[str, QPushButton] = {}
+        for key, handler in (
+            ("Request leave", self.request_leave),
+            ("Approve leave", self.approve_leave),
+            ("Reject leave", self.reject_leave),
+            ("Cancel leave", self.cancel_leave),
+            ("Export CSV", self.export_leaves_csv),
+        ):
+            btn = QPushButton()
+            btn.clicked.connect(handler)
+            leave_bar.addWidget(btn)
+            self.leave_buttons[key] = btn
+        leave_bar.addStretch(1)
+        leave_layout.addLayout(leave_bar)
+        self.leave_table = _table(self.LEAVE_HEADERS)
+        leave_layout.addWidget(self.leave_table, 1)
+        self.leave_note = QLabel()
+        leave_layout.addWidget(self.leave_note)
+        self.tabs.addTab(leave_page, "")
+
+        # Tab 6: Alerts & policy fine preview (strictly read-only)
+        alert_page = QWidget()
+        alert_layout = QVBoxLayout(alert_page)
+        alert_bar = QHBoxLayout()
+        self.threshold_label = QLabel()
+        self.threshold_spin = QDoubleSpinBox()
+        self.threshold_spin.setRange(0.0, 100.0)
+        self.threshold_spin.setDecimals(1)
+        self.threshold_spin.setValue(75.0)
+        self.threshold_spin.setSuffix("%")
+        self.threshold_spin.valueChanged.connect(self._refresh_alerts_and_fines)
+        self.min_unapproved_label = QLabel()
+        self.min_unapproved_spin = QSpinBox()
+        self.min_unapproved_spin.setRange(0, 365)
+        self.min_unapproved_spin.setValue(3)
+        self.min_unapproved_spin.valueChanged.connect(self._refresh_alerts_and_fines)
+        self.export_alerts_button = QPushButton()
+        self.export_alerts_button.clicked.connect(self.export_alerts_csv)
+        alert_bar.addWidget(self.threshold_label)
+        alert_bar.addWidget(self.threshold_spin)
+        alert_bar.addWidget(self.min_unapproved_label)
+        alert_bar.addWidget(self.min_unapproved_spin)
+        alert_bar.addWidget(self.export_alerts_button)
+        alert_bar.addStretch(1)
+        alert_layout.addLayout(alert_bar)
+
+        self.alerts_heading = QLabel()
+        alert_layout.addWidget(self.alerts_heading)
+        self.alerts_table = _table(self.ALERT_HEADERS)
+        alert_layout.addWidget(self.alerts_table, 1)
+
+        self.fines_heading = QLabel()
+        alert_layout.addWidget(self.fines_heading)
+        self.fines_table = _table(self.FINE_HEADERS)
+        alert_layout.addWidget(self.fines_table, 1)
+        self.fines_note = QLabel()
+        self.fines_note.setWordWrap(True)
+        alert_layout.addWidget(self.fines_note)
+        self.tabs.addTab(alert_page, "")
 
         self._load_filters()
         self.retranslate()
@@ -303,25 +513,56 @@ class StudentAttendanceWindow(QDialog):
                 code = self.status_filter.itemData(idx)
                 if code:
                     self.status_filter.setItemText(idx, i18n.t(STATUS_LABELS.get(code, code)))
+        if self.leave_status_filter.count():
+            self.leave_status_filter.setItemText(0, i18n.t("All statuses"))
+            for idx in range(1, self.leave_status_filter.count()):
+                code = self.leave_status_filter.itemData(idx)
+                if code:
+                    self.leave_status_filter.setItemText(idx, i18n.t(code))
 
     def retranslate(self):
         self.setWindowTitle(i18n.t("Student attendance"))
         self.program_label.setText(i18n.t("Program"))
         self.offering_label.setText(i18n.t("Offering"))
+        self.student_search.setPlaceholderText(i18n.t("Search code, name, father name…"))
+        self.include_inactive.setText(i18n.t("Include inactive"))
         self.start_label.setText(i18n.t("From"))
         self.end_label.setText(i18n.t("Through"))
         self.roll_date_label.setText(i18n.t("Roll call date"))
         self.mark_all_button.setText(i18n.t("Mark all present"))
+        self.mark_all_absent_button.setText(i18n.t("Mark all absent"))
+        self.mark_all_late_button.setText(i18n.t("Mark all late"))
         self.save_roll_button.setText(i18n.t("Save roll call"))
         self.status_filter_label.setText(i18n.t("Status"))
         self.export_summary_button.setText(i18n.t("Export CSV"))
+        self.export_summary_pdf_button.setText(i18n.t("Export PDF"))
+        self.matrix_year_label.setText(i18n.t("Year"))
+        self.matrix_month_label.setText(i18n.t("Month"))
+        self.export_matrix_button.setText(i18n.t("Export CSV"))
+        self.matrix_legend.setText(
+            i18n.t("Legend: P = Present, L = Late, A = Absent, AL = Approved leave, UA = Unapproved absence")
+        )
+        self.leave_status_label.setText(i18n.t("Status"))
+        self.leave_note.setText(
+            i18n.t("Approving a leave marks uncovered enrollment days as Approved leave automatically.")
+        )
+        self.threshold_label.setText(i18n.t("Low attendance threshold"))
+        self.min_unapproved_label.setText(i18n.t("Min unapproved absences"))
+        self.export_alerts_button.setText(i18n.t("Export CSV"))
+        self.alerts_heading.setText(i18n.t("Low attendance alerts"))
+        self.fines_heading.setText(i18n.t("Policy fine preview (read-only)"))
         for key, button in self.rec_buttons.items():
+            button.setText(i18n.t(key))
+        for key, button in self.leave_buttons.items():
             button.setText(i18n.t(key))
         for idx, key in enumerate(self.TAB_KEYS):
             self.tabs.setTabText(idx, i18n.t(key))
         self.roll_table.setHorizontalHeaderLabels([i18n.t(h) for h in self.ROLL_HEADERS])
         self.record_table.setHorizontalHeaderLabels([i18n.t(h) for h in self.RECORD_HEADERS])
         self.summary_table.setHorizontalHeaderLabels([i18n.t(h) for h in self.SUMMARY_HEADERS])
+        self.leave_table.setHorizontalHeaderLabels([i18n.t(h) for h in self.LEAVE_HEADERS])
+        self.alerts_table.setHorizontalHeaderLabels([i18n.t(h) for h in self.ALERT_HEADERS])
+        self.fines_table.setHorizontalHeaderLabels([i18n.t(h) for h in self.FINE_HEADERS])
         self._update_filter_texts()
         self.refresh()
 
@@ -335,6 +576,9 @@ class StudentAttendanceWindow(QDialog):
         self._refresh_roster()
         self._refresh_records()
         self._refresh_summary()
+        self._refresh_matrix()
+        self._refresh_leaves()
+        self._refresh_alerts_and_fines()
 
     def _refresh_roster(self, *_):
         day = self.roll_date.date().toString("yyyy-MM-dd")
@@ -345,6 +589,13 @@ class StudentAttendanceWindow(QDialog):
         except (svc.StudentAttendanceError, SQLAlchemyError) as exc:
             self.roll_status.setText(str(exc))
             return
+        query = self.student_search.text().strip().lower()
+        if query:
+            roster = [
+                item for item in roster
+                if query in item["student"].student_code.lower()
+                or query in _student_name(item["student"]).lower()
+            ]
         self._roster_entries = roster
         self.roll_table.setRowCount(len(roster))
         recorded_count = 0
@@ -385,10 +636,13 @@ class StudentAttendanceWindow(QDialog):
         program_id = self._selected_id(self.program_filter)
         start, end = self._date_range()
         status = self.status_filter.currentData()
+        query = self.student_search.text().strip() or None
+        inc_inactive = self.include_inactive.isChecked()
         try:
             records = svc.list_student_attendance(
                 offering_id=offering_id, program_id=program_id,
                 start_date=start, end_date=end, status=status,
+                query=query, include_inactive=inc_inactive,
             )
             summary = svc.student_attendance_summary(
                 offering_id=offering_id, program_id=program_id,
@@ -433,10 +687,13 @@ class StudentAttendanceWindow(QDialog):
         offering_id = self._selected_id(self.offering_filter)
         program_id = self._selected_id(self.program_filter)
         start, end = self._date_range()
+        query = self.student_search.text().strip() or None
+        inc_inactive = self.include_inactive.isChecked()
         try:
             rows = svc.student_attendance_breakdown(
                 offering_id=offering_id, program_id=program_id,
                 start_date=start, end_date=end,
+                query=query, include_inactive=inc_inactive,
             )
         except (svc.StudentAttendanceError, SQLAlchemyError) as exc:
             self.summary_note.setText(str(exc))
@@ -463,13 +720,168 @@ class StudentAttendanceWindow(QDialog):
             i18n.t("Attendance % is calculated as (Present + Late) / Total recorded days.")
         )
 
-    def mark_all_present(self):
+    def _refresh_matrix(self, *_):
+        offering_id = self._selected_id(self.offering_filter)
+        program_id = self._selected_id(self.program_filter)
+        query = self.student_search.text().strip() or None
+        try:
+            data = svc.student_monthly_matrix(
+                self.matrix_year.value(),
+                self.matrix_month.value(),
+                offering_id=offering_id,
+                program_id=program_id,
+                query=query,
+                include_inactive=self.include_inactive.isChecked(),
+            )
+        except (svc.StudentAttendanceError, SQLAlchemyError) as exc:
+            self.matrix_legend.setText(str(exc))
+            return
+        self._matrix_data = data
+        days = data["days"]
+        headers = [
+            i18n.t("Student code"),
+            i18n.t("Student"),
+            *[d[-2:] for d in days],
+            i18n.t("Total"),
+            i18n.t("Attendance %"),
+        ]
+        self.matrix_table.setColumnCount(len(headers))
+        self.matrix_table.setHorizontalHeaderLabels(headers)
+        rows = data["rows"]
+        self.matrix_table.setRowCount(len(rows))
+        for r_idx, item in enumerate(rows):
+            st = item["student"]
+            self.matrix_table.setItem(r_idx, 0, QTableWidgetItem(st.student_code))
+            self.matrix_table.setItem(r_idx, 1, QTableWidgetItem(_student_name(st)))
+            for d_idx, code in enumerate(item["codes"]):
+                cell = QTableWidgetItem(code)
+                cell.setTextAlignment(Qt.AlignCenter)
+                color = MATRIX_COLORS.get(code)
+                if color:
+                    cell.setBackground(QColor(color))
+                    cell.setForeground(QColor("#111111"))
+                self.matrix_table.setItem(r_idx, 2 + d_idx, cell)
+            self.matrix_table.setItem(r_idx, 2 + len(days), QTableWidgetItem(str(item["TOTAL"])))
+            self.matrix_table.setItem(r_idx, 3 + len(days), QTableWidgetItem(f"{item['RATE_PERCENT']:.1f}%"))
+        self.matrix_table.resizeColumnsToContents()
+
+    def _refresh_leaves(self, *_):
+        offering_id = self._selected_id(self.offering_filter)
+        program_id = self._selected_id(self.program_filter)
+        status = self.leave_status_filter.currentData()
+        try:
+            leaves = svc.list_student_leaves(
+                program_id=program_id, offering_id=offering_id, status=status
+            )
+        except (svc.StudentAttendanceError, SQLAlchemyError) as exc:
+            self.leave_note.setText(str(exc))
+            return
+        query = self.student_search.text().strip().lower()
+        if query:
+            leaves = [
+                item for item in leaves
+                if query in item["student"].student_code.lower()
+                or query in _student_name(item["student"]).lower()
+            ]
+        self._leaves = leaves
+        self.leave_table.setRowCount(len(leaves))
+        for r_idx, item in enumerate(leaves):
+            leave = item["leave"]
+            student = item["student"]
+            values = [
+                student.student_code,
+                _student_name(student),
+                _enrollment_label(item["program"], item["offering"]),
+                i18n.t(LEAVE_TYPE_LABELS.get(leave.leave_type, leave.leave_type)),
+                leave.start_date,
+                leave.end_date,
+                i18n.t(leave.status),
+                leave.reason,
+                leave.requested_by or "",
+                leave.decided_by or "",
+            ]
+            for c_idx, val in enumerate(values):
+                cell = QTableWidgetItem(str(val))
+                if c_idx == 0:
+                    cell.setData(Qt.UserRole, leave.leave_id)
+                self.leave_table.setItem(r_idx, c_idx, cell)
+
+    def _refresh_alerts_and_fines(self, *_):
+        offering_id = self._selected_id(self.offering_filter)
+        program_id = self._selected_id(self.program_filter)
+        start, end = self._date_range()
+        try:
+            alerts = svc.low_attendance_alerts(
+                threshold_percent=self.threshold_spin.value(),
+                min_unapproved=self.min_unapproved_spin.value(),
+                offering_id=offering_id,
+                program_id=program_id,
+                start_date=start,
+                end_date=end,
+            )
+            fines = policy_svc.calculate_student_fines_preview(
+                start_date=start,
+                end_date=end,
+                program_id=program_id,
+                offering_id=offering_id,
+            )
+        except (svc.StudentAttendanceError, policy_svc.AttendancePolicyError, SQLAlchemyError) as exc:
+            self.fines_note.setText(str(exc))
+            return
+        self._alerts = alerts
+        self.alerts_table.setRowCount(len(alerts))
+        for r_idx, item in enumerate(alerts):
+            student = item["student"]
+            reason_text = ", ".join(
+                i18n.t("Low rate") if r == "LOW_RATE" else i18n.t("Unapproved limit")
+                for r in item["alert_reasons"]
+            )
+            vals = [
+                student.student_code,
+                _student_name(student),
+                _enrollment_label(item["program"], item["offering"]),
+                str(item["TOTAL"]),
+                f"{item['RATE_PERCENT']:.1f}%",
+                str(item["UNAPPROVED_ABSENCE"]),
+                reason_text,
+            ]
+            for c_idx, val in enumerate(vals):
+                self.alerts_table.setItem(r_idx, c_idx, QTableWidgetItem(val))
+
+        self._fine_preview = fines
+        self.fines_table.setRowCount(len(fines["rows"]))
+        for r_idx, item in enumerate(fines["rows"]):
+            vals = [
+                item["code"],
+                item["name"],
+                item["context"],
+                str(item["unapproved_absences"]),
+                str(item["late_days"]),
+                item["currency_code"],
+                policy_svc.major_text(item["total_fine_minor"]),
+            ]
+            for c_idx, val in enumerate(vals):
+                self.fines_table.setItem(r_idx, c_idx, QTableWidgetItem(val))
+        totals = ", ".join(
+            f"{policy_svc.major_text(amt)} {cur}"
+            for cur, amt in sorted(fines["totals_by_currency"].items())
+        ) or "0.00"
+        self.fines_note.setText(
+            i18n.t(
+                "Read-only preview (never posts fee charges automatically). Total: {totals} — Unmatched days: {unmatched}"
+            ).format(totals=totals, unmatched=fines["unmatched_days"])
+        )
+
+    def _mark_all_status(self, status_code: str):
         for row_idx in range(self.roll_table.rowCount()):
             combo = self.roll_table.cellWidget(row_idx, 4)
             if isinstance(combo, QComboBox):
-                idx = combo.findData("PRESENT")
+                idx = combo.findData(status_code)
                 if idx >= 0:
                     combo.setCurrentIndex(idx)
+
+    def mark_all_present(self):
+        self._mark_all_status("PRESENT")
 
     def save_roll_call(self):
         if not self._roster_entries:
@@ -566,6 +978,77 @@ class StudentAttendanceWindow(QDialog):
         except (svc.StudentAttendanceError, SQLAlchemyError) as exc:
             QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
 
+    def _selected_leave_id(self) -> int | None:
+        row = self.leave_table.currentRow()
+        if row < 0 or row >= len(self._leaves):
+            QMessageBox.information(self, i18n.t("Student leaves"), i18n.t("Select a leave request first."))
+            return None
+        return int(self._leaves[row]["leave"].leave_id)
+
+    def request_leave(self):
+        enrollments = svc.list_enrollments(
+            offering_id=self._selected_id(self.offering_filter),
+            program_id=self._selected_id(self.program_filter),
+        )
+        if not enrollments:
+            QMessageBox.information(
+                self, i18n.t("Student leaves"),
+                i18n.t("No active student enrollments exist; enroll a student first."),
+            )
+            return
+        dialog = _StudentLeaveDialog(self, enrollments)
+        if dialog.exec():
+            enrollment_id, leave_type, start, end, reason = dialog.values()
+            if enrollment_id is None:
+                return
+            try:
+                svc.request_student_leave(enrollment_id, leave_type, start, end, reason)
+                self.refresh()
+            except (svc.StudentAttendanceError, SQLAlchemyError, ValueError) as exc:
+                QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
+
+    def approve_leave(self):
+        leave_id = self._selected_leave_id()
+        if leave_id is None:
+            return
+        by, ok = QInputDialog.getText(self, i18n.t("Approve leave"), i18n.t("Approved by"))
+        if not ok or not by.strip():
+            return
+        note, _ = QInputDialog.getText(self, i18n.t("Approve leave"), i18n.t("Reason"))
+        try:
+            filled = svc.decide_student_leave(leave_id, "APPROVED", by.strip(), note)
+            QMessageBox.information(
+                self, i18n.t("Approve leave"),
+                i18n.t("Leave approved. Filled {count} attendance day(s).").format(count=filled),
+            )
+            self.refresh()
+        except (svc.StudentAttendanceError, SQLAlchemyError, ValueError) as exc:
+            QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
+
+    def reject_leave(self):
+        leave_id = self._selected_leave_id()
+        if leave_id is None:
+            return
+        by, ok = QInputDialog.getText(self, i18n.t("Reject leave"), i18n.t("Approved by"))
+        if not ok or not by.strip():
+            return
+        note, _ = QInputDialog.getText(self, i18n.t("Reject leave"), i18n.t("Reason"))
+        try:
+            svc.decide_student_leave(leave_id, "REJECTED", by.strip(), note)
+            self.refresh()
+        except (svc.StudentAttendanceError, SQLAlchemyError, ValueError) as exc:
+            QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
+
+    def cancel_leave(self):
+        leave_id = self._selected_leave_id()
+        if leave_id is None:
+            return
+        try:
+            svc.cancel_student_leave(leave_id)
+            self.refresh()
+        except (svc.StudentAttendanceError, SQLAlchemyError, ValueError) as exc:
+            QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
+
     def export_records_csv(self):
         path, _ = QFileDialog.getSaveFileName(
             self, i18n.t("Export CSV"), "student-attendance.csv", "CSV files (*.csv)"
@@ -586,19 +1069,11 @@ class StudentAttendanceWindow(QDialog):
         ]
         try:
             svc.export_attendance_csv(headers, rows, path)
-            QMessageBox.information(
-                self, i18n.t("Export CSV"),
-                i18n.t("Exported to {path}").format(path=path),
-            )
+            QMessageBox.information(self, i18n.t("Export CSV"), i18n.t("Exported to {path}").format(path=path))
         except OSError as exc:
             QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
 
-    def export_summary_csv(self):
-        path, _ = QFileDialog.getSaveFileName(
-            self, i18n.t("Export CSV"), "student-attendance-summary.csv", "CSV files (*.csv)"
-        )
-        if not path:
-            return
+    def _summary_export_rows(self) -> tuple[list[str], list[list]]:
         headers = [i18n.t(h) for h in self.SUMMARY_HEADERS]
         rows = [
             [
@@ -615,11 +1090,108 @@ class StudentAttendanceWindow(QDialog):
             ]
             for item in self._summary_rows
         ]
+        return headers, rows
+
+    def export_summary_csv(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, i18n.t("Export CSV"), "student-attendance-summary.csv", "CSV files (*.csv)"
+        )
+        if not path:
+            return
+        headers, rows = self._summary_export_rows()
         try:
             svc.export_attendance_csv(headers, rows, path)
-            QMessageBox.information(
-                self, i18n.t("Export CSV"),
-                i18n.t("Exported to {path}").format(path=path),
-            )
+            QMessageBox.information(self, i18n.t("Export CSV"), i18n.t("Exported to {path}").format(path=path))
+        except OSError as exc:
+            QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
+
+    def export_summary_pdf(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, i18n.t("Export PDF"), "student-attendance-summary.pdf", "PDF files (*.pdf)"
+        )
+        if not path:
+            return
+        headers, rows = self._summary_export_rows()
+        start, end = self._date_range()
+        try:
+            svc.export_attendance_pdf(i18n.t("Student attendance"), f"{start} .. {end}", headers, rows, path)
+            QMessageBox.information(self, i18n.t("Export PDF"), i18n.t("Exported to {path}").format(path=path))
+        except (OSError, RuntimeError) as exc:
+            QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
+
+    def export_matrix_csv(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, i18n.t("Export CSV"), "student-attendance-matrix.csv", "CSV files (*.csv)"
+        )
+        if not path:
+            return
+        days = self._matrix_data.get("days", [])
+        headers = [i18n.t("Student code"), i18n.t("Student"), *days, i18n.t("Total"), i18n.t("Attendance %")]
+        rows = [
+            [
+                item["student"].student_code,
+                _student_name(item["student"]),
+                *item["codes"],
+                item["TOTAL"],
+                f"{item['RATE_PERCENT']:.1f}%",
+            ]
+            for item in self._matrix_data.get("rows", [])
+        ]
+        try:
+            svc.export_attendance_csv(headers, rows, path)
+            QMessageBox.information(self, i18n.t("Export CSV"), i18n.t("Exported to {path}").format(path=path))
+        except OSError as exc:
+            QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
+
+    def export_leaves_csv(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, i18n.t("Export CSV"), "student-leaves.csv", "CSV files (*.csv)"
+        )
+        if not path:
+            return
+        headers = [i18n.t(h) for h in self.LEAVE_HEADERS]
+        rows = [
+            [
+                item["student"].student_code,
+                _student_name(item["student"]),
+                _enrollment_label(item["program"], item["offering"]),
+                i18n.t(LEAVE_TYPE_LABELS.get(item["leave"].leave_type, item["leave"].leave_type)),
+                item["leave"].start_date,
+                item["leave"].end_date,
+                i18n.t(item["leave"].status),
+                item["leave"].reason,
+                item["leave"].requested_by or "",
+                item["leave"].decided_by or "",
+            ]
+            for item in self._leaves
+        ]
+        try:
+            svc.export_attendance_csv(headers, rows, path)
+            QMessageBox.information(self, i18n.t("Export CSV"), i18n.t("Exported to {path}").format(path=path))
+        except OSError as exc:
+            QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
+
+    def export_alerts_csv(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, i18n.t("Export CSV"), "student-attendance-alerts.csv", "CSV files (*.csv)"
+        )
+        if not path:
+            return
+        headers = [i18n.t(h) for h in self.ALERT_HEADERS]
+        rows = [
+            [
+                item["student"].student_code,
+                _student_name(item["student"]),
+                _enrollment_label(item["program"], item["offering"]),
+                item["TOTAL"],
+                f"{item['RATE_PERCENT']:.1f}%",
+                item["UNAPPROVED_ABSENCE"],
+                ", ".join(item["alert_reasons"]),
+            ]
+            for item in self._alerts
+        ]
+        try:
+            svc.export_attendance_csv(headers, rows, path)
+            QMessageBox.information(self, i18n.t("Export CSV"), i18n.t("Exported to {path}").format(path=path))
         except OSError as exc:
             QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))

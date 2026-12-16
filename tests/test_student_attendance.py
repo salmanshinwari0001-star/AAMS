@@ -157,3 +157,65 @@ def test_export_attendance_csv_neutralizes_formulas(tmp_path):
     content = target.read_text(encoding="utf-8-sig")
     assert "'=cmd|' /C calc'!A0" in content
     assert ",-5" in content
+
+
+def test_student_leaves_overlap_approval_autofill_and_cancel():
+    s1, prog, e1 = _setup_program_enrollment("Hina", "2026-01-01")
+    assert s1 > 0
+    # Pre-record day 2 as PRESENT; approving leave across days 1..3 must preserve day 2!
+    sas.record_student_attendance(e1, "2026-02-02", "PRESENT", remarks="Attended")
+
+    leave_id = sas.request_student_leave(e1, "SICK", "2026-02-01", "2026-02-03", "Flu", actor="Parent")
+    with pytest.raises(sas.StudentAttendanceError, match="overlap"):
+        sas.request_student_leave(e1, "EMERGENCY", "2026-02-02", "2026-02-04", "Travel")
+
+    filled = sas.decide_student_leave(leave_id, "APPROVED", "Principal", "Approved sick leave")
+    assert filled == 2  # days 1 and 3 only; day 2 stays PRESENT
+
+    rows = {
+        r["attendance"].attendance_date: r["attendance"].status
+        for r in sas.list_student_attendance(enrollment_id=e1, start_date="2026-02-01", end_date="2026-02-03")
+    }
+    assert rows == {
+        "2026-02-01": "APPROVED_LEAVE",
+        "2026-02-02": "PRESENT",
+        "2026-02-03": "APPROVED_LEAVE",
+    }
+
+    leave2 = sas.request_student_leave(e1, "ANNUAL", "2026-02-10", "2026-02-11", "Family visit")
+    sas.cancel_student_leave(leave2, actor="Admin")
+    assert [r["leave"].status for r in sas.list_student_leaves(program_id=prog, status="CANCELLED")] == ["CANCELLED"]
+
+
+def test_student_monthly_matrix_search_alerts_and_daily_totals():
+    s1, prog, e1 = _setup_program_enrollment("Mariam", "2026-01-01")
+    _, _, e2 = _setup_program_enrollment("Omid", "2026-01-01", program_id=prog)
+    sas.record_student_attendance(e1, "2026-03-01", "PRESENT")
+    sas.record_student_attendance(e1, "2026-03-02", "LATE")
+    sas.record_student_attendance(e2, "2026-03-01", "UNAPPROVED_ABSENCE")
+    sas.record_student_attendance(e2, "2026-03-02", "UNAPPROVED_ABSENCE")
+    sas.record_student_attendance(e2, "2026-03-03", "UNAPPROVED_ABSENCE")
+
+    # Search filter finds Mariam only
+    filtered = sas.list_student_attendance(program_id=prog, query="Mariam")
+    assert len(filtered) == 2
+    assert all(r["student"].student_id == s1 for r in filtered)
+
+    matrix = sas.student_monthly_matrix(2026, 3, program_id=prog)
+    assert len(matrix["days"]) == 31
+    assert len(matrix["rows"]) == 2
+    assert matrix["daily_recorded"][0] == 2
+    assert matrix["daily_present"][0] == 1
+    by_name = {r["student"].first_name: r for r in matrix["rows"]}
+    assert by_name["Mariam"]["codes"][:2] == ["P", "L"]
+    assert by_name["Omid"]["codes"][:3] == ["UA", "UA", "UA"]
+
+    alerts = sas.low_attendance_alerts(threshold_percent=75.0, min_unapproved=3, program_id=prog)
+    assert len(alerts) == 1
+    assert alerts[0]["student"].first_name == "Omid"
+    assert set(alerts[0]["alert_reasons"]) == {"LOW_RATE", "UNAPPROVED_LIMIT"}
+
+    totals = sas.daily_attendance_totals("2026-03-01", "2026-03-03", program_id=prog)
+    assert [t["date"] for t in totals] == ["2026-03-01", "2026-03-02", "2026-03-03"]
+    assert totals[0]["TOTAL"] == 2
+    assert totals[2]["UNAPPROVED_ABSENCE"] == 1

@@ -30,6 +30,7 @@ def isolated_database(monkeypatch, tmp_path):
     monkeypatch.setattr(student_service,"SessionLocal",factory)
     from app import (
         administrator_service,
+        attendance_policy_service,
         course_service,
         database,
         fee_assignment_service,
@@ -47,6 +48,7 @@ def isolated_database(monkeypatch, tmp_path):
     monkeypatch.setattr(database, "SessionLocal", factory)
     monkeypatch.setattr(database, "DATA_DIR", tmp_path / "ams_data")
     monkeypatch.setattr(administrator_service, "SessionLocal", factory)
+    monkeypatch.setattr(attendance_policy_service, "SessionLocal", factory)
     monkeypatch.setattr(photo_service,"SessionLocal",factory)
     monkeypatch.setattr(student_relations,"SessionLocal",factory)
     monkeypatch.setattr(student_attendance_service,"SessionLocal",factory)

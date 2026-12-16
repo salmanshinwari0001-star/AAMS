@@ -459,17 +459,25 @@ def test_student_attendance_and_finance_transactions_windows(qapp, gui_modules, 
     window = main_window.MainWindow()
     window.show()
     window.open_student_attendance()
+    window.open_attendance_policies()
+    window.open_teacher_attendance()
     window.open_finance_transactions()
     qapp.processEvents()
 
     att_win = window.student_attendance_window
-    assert att_win.tabs.count() == 3
+    assert att_win.tabs.count() == 6
     assert att_win.roll_table.rowCount() == 1
     att_win.mark_all_present()
     att_win.save_roll_call()
     qapp.processEvents()
     assert att_win.record_table.rowCount() == 1
     assert att_win.summary_table.rowCount() == 1
+
+    pol_win = window.attendance_policy_window
+    assert pol_win.tabs.count() == 2
+
+    t_att_win = window.teacher_attendance_window
+    assert t_att_win.tabs.count() == 5
 
     fin_win = window.finance_transactions_window
     assert fin_win.tabs.count() == 6
@@ -481,13 +489,17 @@ def test_student_attendance_and_finance_transactions_windows(qapp, gui_modules, 
     window.switch_language("ps")
     qapp.processEvents()
     assert att_win.windowTitle() == "د زده‌کوونکو حاضري"
+    assert pol_win.windowTitle() == "د حاضري تګلارې"
     assert fin_win.windowTitle() == "مالي معاملې"
     window.switch_language("fa")
     qapp.processEvents()
     assert att_win.windowTitle() == "حاضری شاگردان"
+    assert pol_win.windowTitle() == "پالیسی‌های حاضری"
     assert fin_win.windowTitle() == "معاملات مالی"
     window.switch_language("en")
     att_win.close()
+    pol_win.close()
+    t_att_win.close()
     fin_win.close()
     window.close()
 

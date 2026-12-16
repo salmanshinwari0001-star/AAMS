@@ -106,8 +106,12 @@ def test_safe_start_fresh_end_to_end_preserves_backup_media_and_lookups(tmp_path
     assert new_counts["shifts"] == 1
 
     # Verify backup restores cleanly into an isolated target.
-    monkeypatch.setattr(backup_service, "DATA_DIR", data_dir)
-    monkeypatch.setattr(backup_service, "DB_PATH", data_dir / "restored_check.db")
-    monkeypatch.setattr(backup_service, "engine", create_engine(f"sqlite:///{data_dir / 'restored_check.db'}"))
-    backup_service.restore_backup(result["backup_path"])
-    assert dm.inspect_database_inventory(db_path=data_dir / "restored_check.db", data_dir=data_dir)["integrity_status"] == "ok"
+    restore_engine = create_engine(f"sqlite:///{data_dir / 'restored_check.db'}")
+    try:
+        monkeypatch.setattr(backup_service, "DATA_DIR", data_dir)
+        monkeypatch.setattr(backup_service, "DB_PATH", data_dir / "restored_check.db")
+        monkeypatch.setattr(backup_service, "engine", restore_engine)
+        backup_service.restore_backup(result["backup_path"])
+        assert dm.inspect_database_inventory(db_path=data_dir / "restored_check.db", data_dir=data_dir)["integrity_status"] == "ok"
+    finally:
+        restore_engine.dispose()

@@ -49,14 +49,20 @@ def build_model(settings: AISettings | None = None) -> tuple[Any, tuple[str, ...
         if not cfg.model_id:
             raise AgentConfigError("Enter an installed Ollama model ID in AI Settings.")
         api_base = f"{cfg.ollama_host}/v1"
-        model = OpenAIServerModel(
-            model_id=cfg.model_id,
-            api_base=api_base,
-            api_key="ollama",
-            temperature=cfg.temperature,
-            max_tokens=cfg.max_tokens,
-            client_kwargs={"timeout": cfg.timeout_seconds},
-        )
+        try:
+            model = OpenAIServerModel(
+                model_id=cfg.model_id,
+                api_base=api_base,
+                api_key="ollama",
+                temperature=cfg.temperature,
+                max_tokens=cfg.max_tokens,
+                client_kwargs={"timeout": cfg.timeout_seconds},
+            )
+        except ModuleNotFoundError as exc:
+            raise AgentConfigError(
+                "Missing 'openai' dependency for Ollama/OpenAI-compatible models. "
+                "Run: python requirements.py --ai"
+            ) from exc
         return model, ()
 
     api_key = get_api_key(cfg)
@@ -68,14 +74,20 @@ def build_model(settings: AISettings | None = None) -> tuple[Any, tuple[str, ...
     if cfg.provider == "openai_compatible":
         if not cfg.remote_api_base or not cfg.model_id:
             raise AgentConfigError("Set both Remote API endpoint and Model ID in AI Settings.")
-        model = OpenAIServerModel(
-            model_id=cfg.model_id,
-            api_base=cfg.remote_api_base,
-            api_key=api_key,
-            temperature=cfg.temperature,
-            max_tokens=cfg.max_tokens,
-            client_kwargs={"timeout": cfg.timeout_seconds},
-        )
+        try:
+            model = OpenAIServerModel(
+                model_id=cfg.model_id,
+                api_base=cfg.remote_api_base,
+                api_key=api_key,
+                temperature=cfg.temperature,
+                max_tokens=cfg.max_tokens,
+                client_kwargs={"timeout": cfg.timeout_seconds},
+            )
+        except ModuleNotFoundError as exc:
+            raise AgentConfigError(
+                "Missing 'openai' dependency for OpenAI-compatible endpoints. "
+                "Run: python requirements.py --ai"
+            ) from exc
         return model, (api_key,)
 
     if cfg.provider == "huggingface":

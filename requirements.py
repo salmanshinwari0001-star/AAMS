@@ -9,7 +9,7 @@ RUNTIME_PACKAGES = [
     "Pillow>=10.0,<12.0",
 ]
 AI_PACKAGES = [
-    "smolagents>=1.14,<2.0",
+    "smolagents[openai]>=1.14,<2.0",
 ]
 BUILD_PACKAGES = ["PyInstaller>=6.0,<7.0"]
 TEST_PACKAGES = ["pytest>=8.0", "ruff>=0.6"]

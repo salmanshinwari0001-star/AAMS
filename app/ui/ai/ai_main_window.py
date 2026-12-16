@@ -163,7 +163,22 @@ class AIMainWindow(QMainWindow):
         self.new_chat()
         self._refresh_badges()
         self._refresh_context_data()
-        self._check_online_async()
+        import os
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            self._check_online_async()
+
+    def closeEvent(self, event) -> None:
+        for worker in (
+            self._active_worker,
+            self._net_worker,
+            getattr(self.voice_widget, "_worker", None),
+            getattr(self.db_widget, "_worker", None),
+            getattr(self.settings_widget, "_worker", None),
+        ):
+            if worker is not None and worker.isRunning():
+                worker.cancel()
+                worker.wait(2000)
+        super().closeEvent(event)
 
     def _build_tools_page(self) -> QWidget:
         page = QWidget()

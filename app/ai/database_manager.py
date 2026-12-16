@@ -98,7 +98,8 @@ def inspect_database_inventory(db_path: Path | None = None,
     total_records = 0
 
     if exists:
-        with closing(sqlite3.connect(f"file:{target}?mode=ro", uri=True)) as conn:
+        uri = target.as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
             res = conn.execute("PRAGMA integrity_check").fetchone()
             integrity = res[0] if res else "unknown"
             table_names = [

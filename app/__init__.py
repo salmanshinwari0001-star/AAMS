@@ -1,0 +1,1 @@
+"""Adeeb Management System."""

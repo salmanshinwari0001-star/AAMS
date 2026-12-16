@@ -1,0 +1,27 @@
+# Local virtual environments, caches and build outputs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+*.spec
+
+# Local runtime data: live student/payment records must never be committed
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite.tmp
+.ams-restore.tmp
+.restore-staging/
+
+# Windows/PyInstaller leftovers
+*.egg-info/
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini

@@ -38,7 +38,7 @@ jobs:
       - name: Compile
         run: python -m compileall app main.py build_windows.py windows_smoke_test.py requirements.py
       - name: Tests
-        run: python -m pytest -q
+        run: python ci_run_with_summary.py python -m pytest -q
 
   windows-build:
     runs-on: windows-latest
@@ -54,7 +54,7 @@ jobs:
           python -m pip install --upgrade pip
           python requirements.py --build --ai
       - name: Windows smoke test (schema, integrity, hidden main window)
-        run: python windows_smoke_test.py
+        run: python ci_run_with_summary.py python windows_smoke_test.py
       - name: Build EXE with PyInstaller
         run: python build_windows.py
       - name: Verify EXE exists

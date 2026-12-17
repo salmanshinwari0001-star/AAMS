@@ -43,7 +43,7 @@ from app.finance_models import (
     TeacherSalaryAdjustment,
     TeacherSalaryLine,
 )
-from app.models import AuditLog, Enrollment
+from app.models import Enrollment
 from app.teacher_service import _effective_rate_in_session
 
 PULS_PER_AFN = 100
@@ -59,12 +59,26 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def _audit(db, action: str, entity: str, record_id: int, actor: str | None, detail: str | None = None) -> None:
-    db.add(AuditLog(
-        student_id=None, action=action,
+def _audit(db, action: str, entity: str, record_id: int, actor: str | None, detail: str | None = None,
+           *, result: str = "SUCCESS", administrator_id: int | None = None, reason: str | None = None) -> None:
+    from app.administrator_service import current_session
+    from app.audit_service import log_audit_in_session
+
+    session = current_session()
+    log_audit_in_session(
+        db,
+        action=action,
+        action_type=action,
+        entity_type=entity,
+        entity_id=str(record_id),
         changed_fields=f"{entity}#{record_id}" + (f": {detail}" if detail else ""),
-        action_date=_now(), actor=actor or "Administrator",
-    ))
+        description=detail or f"{action} on {entity}#{record_id}",
+        reason=reason,
+        result=result,
+        source_module="payroll_service",
+        actor=actor or (session.username if session else "Administrator"),
+        administrator_id=administrator_id if administrator_id is not None else (session.admin_id if session else None),
+    )
 
 
 def _money(value, *, allow_zero: bool = False) -> int:
@@ -140,12 +154,16 @@ def _open_period_for_date(db, when: str) -> None:
 
 # ---------------------------------------------------------------- attribution
 def _resolve_attribution(db, enrollment_id: int, teacher_id: int, transaction_day: str,
-                         offering_id: int | None) -> tuple[int | None, int | None, bool]:
-    """Return (assignment_id, offering_id, attributed) for a teacher on a payment date.
+                         offering_id: int | None) -> tuple[OfferingTeacherAssignment | None, TeacherAssignment | None, int | None, bool]:
+    """Return (offering_assignment, legacy_assignment, offering_id, attributed).
 
-    Primary source is the offering-level assignment (course assignment, possibly
-    with an individual override). The legacy enrollment-level assignment table
-    is honoured as a fallback so older data keeps working.
+    Rate precedence:
+      1. ``OfferingTeacherAssignment.commission_basis_points`` (offering-level override)
+      2. ``TeacherAssignment.commission_basis_points`` (legacy enrollment fallback override)
+      3. ``TeacherCommissionRate`` effective on the transaction date (or ``Teacher.commission_basis_points``)
+
+    Attribution follows the offering-level assignment first so a teacher is never
+    double-counted via both assignment tables on the same receipt.
     """
     if offering_id is not None:
         rows = db.scalars(select(OfferingTeacherAssignment).where(
@@ -157,8 +175,8 @@ def _resolve_attribution(db, enrollment_id: int, teacher_id: int, transaction_da
         for row in rows:
             if row.valid_from <= transaction_day and (row.valid_to is None or row.valid_to >= transaction_day):
                 match = row  # latest valid_from wins
-        if match:
-            return match.assignment_id, offering_id, True
+        if match is not None:
+            return match, None, offering_id, True
     legacy = db.scalars(select(TeacherAssignment).where(
         TeacherAssignment.enrollment_id == enrollment_id,
         TeacherAssignment.teacher_id == teacher_id,
@@ -166,17 +184,50 @@ def _resolve_attribution(db, enrollment_id: int, teacher_id: int, transaction_da
         (TeacherAssignment.assigned_to.is_(None)) | (TeacherAssignment.assigned_to >= transaction_day),
     ).order_by(TeacherAssignment.assigned_from)).all()
     if legacy:
-        return None, offering_id, True
-    return None, offering_id, False
+        return None, legacy[-1], offering_id, True
+    return None, None, offering_id, False
 
 
 def _line_rate(db, teacher_id: int, assignment: OfferingTeacherAssignment | None,
-               legacy_rate_bps: int | None, transaction_day: str) -> int | None:
+               legacy_assignment: TeacherAssignment | None, transaction_day: str) -> int | None:
     if assignment is not None and assignment.commission_basis_points is not None:
         return assignment.commission_basis_points
-    if legacy_rate_bps is not None:
-        return legacy_rate_bps
+    if legacy_assignment is not None and legacy_assignment.commission_basis_points is not None:
+        return legacy_assignment.commission_basis_points
     return _effective_rate_in_session(db, teacher_id, transaction_day)
+
+
+def _offering_day_total_rate_bps(db, offering_id: int | None, enrollment_id: int, day: str) -> int:
+    """Compute total attributed bps across all active teachers on a receipt date."""
+    total = 0
+    seen_teachers: set[int] = set()
+    if offering_id is not None:
+        for row in db.scalars(select(OfferingTeacherAssignment).where(
+            OfferingTeacherAssignment.offering_id == offering_id,
+            OfferingTeacherAssignment.status == "Active",
+            OfferingTeacherAssignment.valid_from <= day,
+            (OfferingTeacherAssignment.valid_to.is_(None)) | (OfferingTeacherAssignment.valid_to >= day),
+        )).all():
+            seen_teachers.add(row.teacher_id)
+            total += (
+                row.commission_basis_points
+                if row.commission_basis_points is not None
+                else (_effective_rate_in_session(db, row.teacher_id, day) or 0)
+            )
+    for row in db.scalars(select(TeacherAssignment).where(
+        TeacherAssignment.enrollment_id == enrollment_id,
+        TeacherAssignment.assigned_from <= day,
+        (TeacherAssignment.assigned_to.is_(None)) | (TeacherAssignment.assigned_to >= day),
+    )).all():
+        if row.teacher_id in seen_teachers:
+            continue
+        seen_teachers.add(row.teacher_id)
+        total += (
+            row.commission_basis_points
+            if row.commission_basis_points is not None
+            else (_effective_rate_in_session(db, row.teacher_id, day) or 0)
+        )
+    return total
 
 
 def _build_lines(db, teacher: Teacher, period: FinancialPeriod) -> tuple[list[dict], list[str]]:
@@ -200,24 +251,20 @@ def _build_lines(db, teacher: Teacher, period: FinancialPeriod) -> tuple[list[di
         enrollment = db.get(Enrollment, fee_assignment.enrollment_id)
         offering_id = enrollment.class_id if enrollment else None
         pay_day = payment.paid_at.date().isoformat()
-        assignment_id, offering_id, attributed = _resolve_attribution(
+        offering_assignment, legacy_assignment, offering_id, attributed = _resolve_attribution(
             db, fee_assignment.enrollment_id, teacher.teacher_id, pay_day, offering_id)
         if not attributed:
             continue
-        rate = assignment_id and db.get(OfferingTeacherAssignment, assignment_id).commission_basis_points
-        offering_assignment = db.get(OfferingTeacherAssignment, assignment_id) if assignment_id else None
-        legacy_rows = [] if offering_assignment else db.scalars(select(TeacherAssignment).where(
-            TeacherAssignment.enrollment_id == fee_assignment.enrollment_id,
-            TeacherAssignment.teacher_id == teacher.teacher_id,
-            TeacherAssignment.assigned_from <= pay_day,
-            (TeacherAssignment.assigned_to.is_(None)) | (TeacherAssignment.assigned_to >= pay_day),
-        ).order_by(TeacherAssignment.assigned_from)).all()
-        legacy_rate = legacy_rows[-1].commission_basis_points if legacy_rows else None
-        if rate is None:
-            rate = _line_rate(db, teacher.teacher_id, offering_assignment, legacy_rate, pay_day)
+        rate = _line_rate(db, teacher.teacher_id, offering_assignment, legacy_assignment, pay_day)
         if rate is None:
             notes.append(f"Receipt {payment.receipt_no}: no commission rate is effective on {pay_day}; skipped.")
             continue
+        total_bps = _offering_day_total_rate_bps(db, offering_id, fee_assignment.enrollment_id, pay_day)
+        if total_bps > 10000:
+            raise PayrollError(
+                f"Receipt {payment.receipt_no} on {pay_day}: combined teacher commission exceeds 100% "
+                f"({total_bps / 100:.2f}%). Resolve overlapping assignments before calculating payroll."
+            )
         base = _money(allocation.allocated_amount, allow_zero=True)
         if base <= 0:
             continue
@@ -231,7 +278,8 @@ def _build_lines(db, teacher: Teacher, period: FinancialPeriod) -> tuple[list[di
             "refund_id": None,
             "refund_allocation_id": None,
             "monthly_fee_charge_id": charge.id,
-            "teacher_assignment_id": assignment_id,
+            "teacher_assignment_id": offering_assignment.assignment_id if offering_assignment else None,
+            "legacy_assignment_id": legacy_assignment.assignment_id if legacy_assignment else None,
             "transaction_at": payment.paid_at.isoformat(),
             "commission_base_minor": base,
             "rate_bps": int(rate),
@@ -257,19 +305,11 @@ def _build_lines(db, teacher: Teacher, period: FinancialPeriod) -> tuple[list[di
         # Attribution and rate follow the ORIGINAL receipt date; the refund is
         # only counted in the month it was paid.
         original_day = payment.paid_at.date().isoformat()
-        assignment_id, offering_id, attributed = _resolve_attribution(
+        offering_assignment, legacy_assignment, offering_id, attributed = _resolve_attribution(
             db, fee_assignment.enrollment_id, teacher.teacher_id, original_day, offering_id)
         if not attributed:
             continue
-        offering_assignment = db.get(OfferingTeacherAssignment, assignment_id) if assignment_id else None
-        legacy_rows = [] if offering_assignment else db.scalars(select(TeacherAssignment).where(
-            TeacherAssignment.enrollment_id == fee_assignment.enrollment_id,
-            TeacherAssignment.teacher_id == teacher.teacher_id,
-            TeacherAssignment.assigned_from <= original_day,
-            (TeacherAssignment.assigned_to.is_(None)) | (TeacherAssignment.assigned_to >= original_day),
-        ).order_by(TeacherAssignment.assigned_from)).all()
-        legacy_rate = legacy_rows[-1].commission_basis_points if legacy_rows else None
-        rate = _line_rate(db, teacher.teacher_id, offering_assignment, legacy_rate, original_day)
+        rate = _line_rate(db, teacher.teacher_id, offering_assignment, legacy_assignment, original_day)
         if rate is None:
             notes.append(f"Refund #{refund.refund_id}: no commission rate is effective on {original_day}; skipped.")
             continue
@@ -286,7 +326,8 @@ def _build_lines(db, teacher: Teacher, period: FinancialPeriod) -> tuple[list[di
             "refund_id": refund.refund_id,
             "refund_allocation_id": refund_allocation.refund_allocation_id,
             "monthly_fee_charge_id": charge.id,
-            "teacher_assignment_id": assignment_id,
+            "teacher_assignment_id": offering_assignment.assignment_id if offering_assignment else None,
+            "legacy_assignment_id": legacy_assignment.assignment_id if legacy_assignment else None,
             "transaction_at": refund.paid_at,
             "commission_base_minor": base,
             "rate_bps": int(rate),
@@ -312,9 +353,13 @@ def preview_salary(teacher_id: int, period_id: int) -> dict:
         if not period:
             raise PayrollError("Financial period not found.")
         lines, notes = _build_lines(db, teacher, period)
-        gross = max(0, sum(line["commission_minor"] for line in lines))
+        fee_commission = sum(line["commission_minor"] for line in lines if line["line_type"] == "FEE_RECEIVED")
+        refund_deduction = sum(-line["commission_minor"] for line in lines if line["line_type"] == "REFUND_ADJUSTMENT")
+        gross = max(0, fee_commission - refund_deduction)
         return {
             "teacher": teacher, "period": period, "lines": lines, "notes": notes,
+            "fee_commission_minor": fee_commission,
+            "refund_deduction_minor": refund_deduction,
             "gross_commission_minor": gross,
             "commission_basis_points": _snapshot_rate(db, teacher_id, period),
         }
@@ -340,13 +385,16 @@ def calculate_salary(teacher_id: int, period_id: int, actor: str | None = None) 
             raise PayrollError(
                 "This salary is already approved or closed and cannot be overwritten; post an adjustment instead.")
         lines, notes = _build_lines(db, teacher, period)
-        gross = max(0, sum(line["commission_minor"] for line in lines))
+        fee_commission = sum(line["commission_minor"] for line in lines if line["line_type"] == "FEE_RECEIVED")
+        refund_deduction = sum(-line["commission_minor"] for line in lines if line["line_type"] == "REFUND_ADJUSTMENT")
+        gross = max(0, fee_commission - refund_deduction)
         snapshot_rate = _snapshot_rate(db, teacher_id, period)
         if existing:
             salary = existing
             db.execute(TeacherSalaryLine.__table__.delete().where(TeacherSalaryLine.salary_id == salary.salary_id))
             salary.commission_basis_points = snapshot_rate
             salary.gross_commission_minor = gross
+            salary.refund_deduction_minor = refund_deduction
             salary.fine_minor = 0
             salary.adjustment_minor = 0
             salary.net_salary_minor = gross
@@ -355,7 +403,8 @@ def calculate_salary(teacher_id: int, period_id: int, actor: str | None = None) 
         else:
             salary = TeacherSalary(
                 teacher_id=teacher_id, period_id=period_id, commission_basis_points=snapshot_rate,
-                gross_commission_minor=gross, fine_minor=0, adjustment_minor=0,
+                gross_commission_minor=gross, refund_deduction_minor=refund_deduction,
+                fine_minor=0, adjustment_minor=0,
                 net_salary_minor=gross, status="DRAFT", calculated_at=_now(),
             )
             db.add(salary)
@@ -384,10 +433,16 @@ def salary_detail(salary_id: int) -> dict:
         for line in lines:
             offering = db.get(ClassOffering, line.offering_id) if line.offering_id else None
             assignment = db.get(OfferingTeacherAssignment, line.teacher_assignment_id) if line.teacher_assignment_id else None
+            if assignment is not None:
+                label = f"Offering #{assignment.assignment_id}"
+            elif getattr(line, "legacy_assignment_id", None) is not None:
+                label = f"Legacy #{line.legacy_assignment_id}"
+            else:
+                label = "Legacy enrollment assignment"
             line_views.append({
                 "line": line, "offering": offering, "assignment": assignment,
                 "offering_name": offering.class_code if offering else "",
-                "assignment_label": (f"#{assignment.assignment_id}" if assignment else "Legacy enrollment assignment"),
+                "assignment_label": label,
             })
         payments = list(db.scalars(select(SalaryPayment).where(
             SalaryPayment.salary_id == salary_id).order_by(SalaryPayment.salary_payment_id)).all())
@@ -456,6 +511,14 @@ def approve_salary_authorized(
 
 
 def void_salary(salary_id: int, reason: str, actor: str | None = None) -> None:
+    from app.administrator_service import (
+        is_session_enforcement_enabled,
+        require_authenticated_session,
+    )
+
+    if is_session_enforcement_enabled():
+        admin = require_authenticated_session(action="VOID_SALARY_DENIED")
+        actor = actor or admin.username
     reason = (reason or "").strip()
     if not reason:
         raise PayrollError("A documented reason is required to void a salary.")
@@ -473,6 +536,22 @@ def void_salary(salary_id: int, reason: str, actor: str | None = None) -> None:
         salary.voided_at = _now()
         salary.voided_by = (actor or "Administrator").strip() or "Administrator"
         _audit(db, "VOID_TEACHER_SALARY", "teacher_salaries", salary_id, actor, reason)
+
+
+def void_salary_authorized(
+    salary_id: int,
+    reason: str,
+    *,
+    username: str | None = None,
+    password: str | None = None,
+) -> None:
+    """Authenticate administrator session/credentials, then void an unpaid salary."""
+    from app.administrator_service import require_authenticated_session
+
+    admin = require_authenticated_session(
+        action="VOID_SALARY_DENIED", username=username, password=password
+    )
+    void_salary(salary_id, reason, actor=admin.username)
 
 
 # ---------------------------------------------------------------- adjustments
@@ -554,8 +633,61 @@ def decide_salary_adjustment(adjustment_id: int, decision: str, admin_id: int,
             _recalculate_net(db, salary)
             if salary.net_salary_minor < _paid_total(db, salary.salary_id):
                 raise PayrollError("The adjustment would reduce the net salary below the amount already paid.")
-        _audit(db, f"{decision[:7]}_SALARY_ADJUSTMENT".replace("APPROVE", "APPROVE"), "teacher_salary_adjustments",
-               adjustment_id, actor, f"salary={row.salary_id}; {row.amount_minor} pul")
+        _audit(
+            db,
+            "APPROVE_SALARY_ADJUSTMENT" if decision == "APPROVED" else "REJECT_SALARY_ADJUSTMENT",
+            "teacher_salary_adjustments",
+            adjustment_id,
+            actor,
+            f"salary={row.salary_id}; {row.amount_minor} pul",
+            administrator_id=admin_id,
+        )
+
+
+def decide_salary_adjustment_authorized(
+    adjustment_id: int,
+    decision: str,
+    *,
+    username: str | None = None,
+    password: str | None = None,
+) -> None:
+    """Authenticate administrator session/credentials, then decide a pending adjustment."""
+    from app.administrator_service import require_authenticated_session
+
+    admin = require_authenticated_session(
+        action="DECIDE_ADJUSTMENT_DENIED", username=username, password=password
+    )
+    decide_salary_adjustment(adjustment_id, decision, admin.admin_id, actor=admin.username)
+
+
+def list_salaries_filtered(
+    period_id: int | None = None,
+    teacher_query: str | None = None,
+    course_id: int | None = None,
+    status: str | None = None,
+) -> list[TeacherSalary]:
+    """Filter salaries by period, teacher name/code, course, and status."""
+    with SessionLocal() as db:
+        stmt = select(TeacherSalary).join(Teacher, Teacher.teacher_id == TeacherSalary.teacher_id)
+        if period_id is not None:
+            stmt = stmt.where(TeacherSalary.period_id == period_id)
+        if status:
+            stmt = stmt.where(TeacherSalary.status == status.upper())
+        if course_id is not None:
+            sub = (
+                select(OfferingTeacherAssignment.teacher_id)
+                .join(ClassOffering, ClassOffering.class_id == OfferingTeacherAssignment.offering_id)
+                .where(ClassOffering.course_id == course_id)
+            )
+            stmt = stmt.where(TeacherSalary.teacher_id.in_(sub))
+        if teacher_query and teacher_query.strip():
+            needle = f"%{teacher_query.strip().lower()}%"
+            stmt = stmt.where(
+                func.lower(Teacher.teacher_code).like(needle)
+                | func.lower(Teacher.first_name).like(needle)
+                | func.lower(func.coalesce(Teacher.last_name, "")).like(needle)
+            )
+        return list(db.scalars(stmt.order_by(TeacherSalary.salary_id.desc())).all())
 
 
 def list_salary_adjustments(salary_id: int) -> list[TeacherSalaryAdjustment]:
@@ -569,6 +701,14 @@ def list_salary_adjustments(salary_id: int) -> list[TeacherSalaryAdjustment]:
 def record_salary_payment(salary_id: int, account_id: int, amount, paid_at: str, method: str,
                           receipt_no: str, actor: str | None = None) -> int:
     """Pay part or all of an approved salary from a cash/bank account."""
+    from app.administrator_service import (
+        is_session_enforcement_enabled,
+        require_authenticated_session,
+    )
+
+    if is_session_enforcement_enabled():
+        admin = require_authenticated_session(action="PAY_SALARY_DENIED")
+        actor = actor or admin.username
     value = _money(amount)
     try:
         when = datetime.fromisoformat(paid_at)
@@ -616,6 +756,26 @@ def record_salary_payment(salary_id: int, account_id: int, amount, paid_at: str,
         raise PayrollError("This salary receipt number is already used.") from exc
 
 
+def record_salary_payment_authorized(
+    salary_id: int,
+    account_id: int,
+    amount,
+    paid_at: str,
+    method: str,
+    receipt_no: str,
+    *,
+    username: str | None = None,
+    password: str | None = None,
+) -> int:
+    """Authenticate administrator session/credentials, then record a salary payment."""
+    from app.administrator_service import require_authenticated_session
+
+    admin = require_authenticated_session(
+        action="PAY_SALARY_DENIED", username=username, password=password
+    )
+    return record_salary_payment(salary_id, account_id, amount, paid_at, method, receipt_no, actor=admin.username)
+
+
 def reverse_salary_payment(salary_payment_id: int, reason: str, actor: str | None = None,
                            occurred_at: str | None = None) -> int:
     """Reverse a salary payment; the original row stays, marked VOID with evidence.
@@ -623,6 +783,14 @@ def reverse_salary_payment(salary_payment_id: int, reason: str, actor: str | Non
     A compensating IN cash movement restores the account balance. Returns the
     reversal cash movement id.
     """
+    from app.administrator_service import (
+        is_session_enforcement_enabled,
+        require_authenticated_session,
+    )
+
+    if is_session_enforcement_enabled():
+        admin = require_authenticated_session(action="REVERSE_SALARY_PAYMENT_DENIED")
+        actor = actor or admin.username
     reason = (reason or "").strip()
     if not reason:
         raise PayrollError("A documented reason is required to reverse a salary payment.")
@@ -689,3 +857,104 @@ def salary_payment_summary(period_id: int | None = None, teacher_id: int | None 
         result["NET_TOTAL_MINOR"] = sum(v["net_minor"] for k, v in result.items() if k in PAID_STATUSES)
         result["OUTSTANDING_MINOR"] = max(0, result["NET_TOTAL_MINOR"] - result["PAID_TOTAL_MINOR"])
         return result
+
+
+def reverse_salary_payment_authorized(
+    salary_payment_id: int,
+    reason: str,
+    *,
+    occurred_at: str | None = None,
+    username: str | None = None,
+    password: str | None = None,
+) -> int:
+    """Authenticate administrator session/credentials, then reverse a confirmed salary payment."""
+    from app.administrator_service import require_authenticated_session
+
+    admin = require_authenticated_session(
+        action="REVERSE_SALARY_PAYMENT_DENIED", username=username, password=password
+    )
+    return reverse_salary_payment(
+        salary_payment_id, reason, actor=admin.username, occurred_at=occurred_at
+    )
+
+
+def salary_receipt(salary_payment_id: int) -> dict:
+    """Build a verifiable teacher salary payment receipt with full calculation breakdown."""
+    with SessionLocal() as db:
+        payment = db.get(SalaryPayment, salary_payment_id)
+        if not payment:
+            raise PayrollError("Salary payment not found.")
+        salary = db.get(TeacherSalary, payment.salary_id)
+        teacher = db.get(Teacher, salary.teacher_id)
+        period = db.get(FinancialPeriod, salary.period_id)
+        account = db.get(FinancialAccount, payment.account_id)
+        lines = list(db.scalars(select(TeacherSalaryLine).where(
+            TeacherSalaryLine.salary_id == salary.salary_id
+        ).order_by(TeacherSalaryLine.line_id)).all())
+        received_base = sum(ln.commission_base_minor for ln in lines if ln.line_type == "FEE_RECEIVED")
+        refund_base = sum(ln.commission_base_minor for ln in lines if ln.line_type == "REFUND_ADJUSTMENT")
+        paid_total = _paid_total(db, salary.salary_id)
+        full_name = " ".join(p for p in (teacher.first_name, teacher.last_name) if p) if teacher else ""
+        return {
+            "receipt_no": payment.receipt_no,
+            "payment_status": payment.status,
+            "payment_amount_minor": payment.amount_minor,
+            "payment_method": payment.payment_method,
+            "paid_at": payment.paid_at,
+            "account_name": account.account_name if account else "",
+            "teacher_code": teacher.teacher_code if teacher else "",
+            "teacher_name": full_name,
+            "period_label": f"{period.period_start} .. {period.period_end}" if period else f"#{salary.period_id}",
+            "fee_received_base_minor": received_base,
+            "refund_base_minor": refund_base,
+            "commission_basis_points": salary.commission_basis_points,
+            "gross_commission_minor": salary.gross_commission_minor,
+            "refund_deduction_minor": getattr(salary, "refund_deduction_minor", 0) or 0,
+            "adjustment_minor": salary.adjustment_minor,
+            "fine_minor": salary.fine_minor,
+            "net_salary_minor": salary.net_salary_minor,
+            "total_paid_minor": paid_total,
+            "outstanding_minor": max(0, salary.net_salary_minor - paid_total),
+            "salary_status": salary.status,
+            "approved_at": salary.approved_at or "",
+            "line_count": len(lines),
+            "void_reason": payment.void_reason or "",
+        }
+
+
+def format_salary_receipt_html(receipt: dict) -> str:
+    """Render an escaped HTML salary payment receipt ready for QTextDocument / PDF / Print."""
+    from html import escape
+
+    def _fmt(minor: int) -> str:
+        return f"{minor / 100:,.2f} AFN"
+
+    rows = [
+        ("Receipt No", receipt["receipt_no"]),
+        ("Status", receipt["payment_status"]),
+        ("Teacher", f"{receipt['teacher_code']} — {receipt['teacher_name']}"),
+        ("Payroll Period", receipt["period_label"]),
+        ("Eligible Received Fee Base", _fmt(receipt["fee_received_base_minor"])),
+        ("Refunded Fee Base", _fmt(receipt["refund_base_minor"])),
+        ("Gross Commission", _fmt(receipt["gross_commission_minor"])),
+        ("Refund Commission Deduction", _fmt(receipt["refund_deduction_minor"])),
+        ("Approved Adjustments", _fmt(receipt["adjustment_minor"])),
+        ("Net Salary", _fmt(receipt["net_salary_minor"])),
+        ("This Payment Amount", f"{_fmt(receipt['payment_amount_minor'])} ({receipt['payment_method']})"),
+        ("Account", receipt["account_name"]),
+        ("Paid At", receipt["paid_at"][:19]),
+        ("Total Paid on Salary", _fmt(receipt["total_paid_minor"])),
+        ("Remaining Balance", _fmt(receipt["outstanding_minor"])),
+    ]
+    if receipt.get("void_reason"):
+        rows.append(("Void / Reversal Reason", receipt["void_reason"]))
+    body = "".join(
+        f"<tr><th align='left'>{escape(label)}</th><td>{escape(str(value))}</td></tr>"
+        for label, value in rows
+    )
+    return (
+        "<h2>Adeeb Management System — Teacher Salary Receipt</h2>"
+        f"<p>Formula: Net Salary = max(0, Fee Commission - Refund Deduction) - Fine + Approved Adjustments "
+        f"({receipt['line_count']} traceable line(s)).</p>"
+        f"<table border='1' cellspacing='0' cellpadding='6' width='100%'>{body}</table>"
+    )

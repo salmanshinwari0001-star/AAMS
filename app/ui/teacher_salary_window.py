@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QDateEdit,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QInputDialog,
@@ -17,10 +18,13 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTextBrowser,
     QVBoxLayout,
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import administrator_service as admins
+from app import course_service as courses
 from app import i18n
 from app import payroll_service as payroll
 from app import teacher_service as svc
@@ -117,7 +121,53 @@ class SalaryDetailDialog(QDialog):
         self.tabs.addTab(self.line_table, i18n.t("Commission lines"))
         self.tabs.addTab(self.pay_table, i18n.t("Payments"))
         self.tabs.addTab(self.adj_table, i18n.t("Adjustments"))
+        btn_bar = QHBoxLayout()
+        self.receipt_btn = QPushButton(i18n.t("View receipt"))
+        self.receipt_btn.clicked.connect(self.open_receipt)
+        btn_bar.addWidget(self.receipt_btn)
+        btn_bar.addStretch(1)
+        root.addLayout(btn_bar)
         self.refresh()
+
+    def open_receipt(self):
+        row = self.pay_table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, i18n.t("View receipt"), i18n.t("Select a payment first."))
+            return
+        payment_id = self.pay_table.item(row, 0).data(Qt.UserRole)
+        if payment_id is None:
+            return
+        try:
+            receipt = payroll.salary_receipt(int(payment_id))
+            html = payroll.format_salary_receipt_html(receipt)
+        except (payroll.PayrollError, SQLAlchemyError) as exc:
+            QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"{i18n.t('Salary receipt')} — {receipt['receipt_no']}")
+        dlg.resize(640, 520)
+        lay = QVBoxLayout(dlg)
+        browser = QTextBrowser()
+        browser.setHtml(html)
+        lay.addWidget(browser, 1)
+        row_btns = QHBoxLayout()
+        pdf_btn = QPushButton(i18n.t("Export PDF"))
+        def _export_pdf():
+            from PySide6.QtGui import QPdfWriter, QTextDocument
+            path, _ = QFileDialog.getSaveFileName(dlg, i18n.t("Export PDF"), f"salary-receipt-{receipt['receipt_no']}.pdf", "PDF (*.pdf)")
+            if not path:
+                return
+            writer = QPdfWriter(path)
+            writer.setResolution(300)
+            doc = QTextDocument()
+            doc.setHtml(html)
+            doc.print_(writer)
+            QMessageBox.information(dlg, i18n.t("Export PDF"), i18n.t("Exported to {path}").format(path=path))
+        pdf_btn.clicked.connect(_export_pdf)
+        row_btns.addWidget(pdf_btn)
+        row_btns.addStretch(1)
+        lay.addLayout(row_btns)
+        dlg.exec()
 
     def refresh(self):
         if self.salary_id is None:
@@ -165,13 +215,14 @@ class SalaryDetailDialog(QDialog):
 
 class TeacherSalaryWindow(QDialog):
     SALARY_HEADERS: ClassVar[list[str]] = [
-        "Teacher code", "Teacher", "Rate %", "Gross commission (AFN)", "Fine (AFN)",
+        "Teacher code", "Teacher", "Rate %", "Gross commission (AFN)", "Refund deduction (AFN)",
         "Adjustments (AFN)", "Net salary (AFN)", "Status", "Calculated at",
     ]
+    STATUS_OPTIONS: ClassVar[tuple[str, ...]] = ("", "DRAFT", "APPROVED", "PARTIALLY_PAID", "PAID", "VOID")
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.resize(1060, 640)
+        self.resize(1120, 680)
         self.current_salary_id = None
         root = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -185,6 +236,17 @@ class TeacherSalaryWindow(QDialog):
         self.teacher_combo = QComboBox()
         self.teacher_combo.currentIndexChanged.connect(self.refresh)
         top.addWidget(self.teacher_combo, 1)
+        self.course_combo = QComboBox()
+        self.course_combo.currentIndexChanged.connect(self.refresh)
+        top.addWidget(self.course_combo, 1)
+        self.status_combo = QComboBox()
+        for value in self.STATUS_OPTIONS:
+            self.status_combo.addItem(i18n.t(value) if value else i18n.t("All"), value)
+        self.status_combo.currentIndexChanged.connect(self.refresh)
+        top.addWidget(self.status_combo)
+        self.search_edit = QLineEdit()
+        self.search_edit.textChanged.connect(self.refresh)
+        top.addWidget(self.search_edit, 1)
         self.refresh_button = QPushButton()
         self.refresh_button.clicked.connect(self.refresh)
         top.addWidget(self.refresh_button)
@@ -211,6 +273,9 @@ class TeacherSalaryWindow(QDialog):
         self.table = _table([i18n.t(h) for h in self.SALARY_HEADERS])
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         root.addWidget(self.table, 1)
+        self.dashboard_label = QLabel()
+        self.dashboard_label.setWordWrap(True)
+        root.addWidget(self.dashboard_label)
         self.summary = QLabel()
         root.addWidget(self.summary)
         self._load_filters()
@@ -220,7 +285,10 @@ class TeacherSalaryWindow(QDialog):
         self.setWindowTitle(i18n.t("Teacher salary"))
         self.period_label.setText(i18n.t("Period"))
         self.teacher_label.setText(i18n.t("Teacher"))
+        self.search_edit.setPlaceholderText(i18n.t("Search code or name…"))
         self.refresh_button.setText(i18n.t("Refresh"))
+        for index, value in enumerate(self.STATUS_OPTIONS):
+            self.status_combo.setItemText(index, i18n.t(value) if value else i18n.t("All"))
         for key, button in self.action_buttons.items():
             button.setText(i18n.t(key))
         self.table.setHorizontalHeaderLabels([i18n.t(h) for h in self.SALARY_HEADERS])
@@ -238,10 +306,13 @@ class TeacherSalaryWindow(QDialog):
             data = self.teacher_combo.itemData(index)
             if data and data[0]:
                 self.teacher_combo.setItemText(index, data[0])
+        if self.course_combo.count():
+            self.course_combo.setItemText(0, i18n.t("All courses"))
 
     def _load_filters(self):
         self.period_combo.blockSignals(True)
         self.teacher_combo.blockSignals(True)
+        self.course_combo.blockSignals(True)
         self.period_combo.clear()
         for period in payroll.list_periods():
             label = f"{period.period_start} .. {period.period_end}"
@@ -249,11 +320,16 @@ class TeacherSalaryWindow(QDialog):
                                       (period.period_id, period.status, label))
         self.teacher_combo.clear()
         self.teacher_combo.addItem("", None)
-        for teacher in svc.list_teachers(include_inactive=False):
+        for teacher in svc.list_teachers(include_inactive=True):
             label = f"{teacher.teacher_code} — {teacher.first_name} {teacher.last_name or ''}".strip()
             self.teacher_combo.addItem(label, (label, teacher.teacher_id))
+        self.course_combo.clear()
+        self.course_combo.addItem(i18n.t("All courses"), None)
+        for course in courses.list_courses(include_inactive=True):
+            self.course_combo.addItem(f"{course.course_code} — {course.course_name}", course.course_id)
         self.period_combo.blockSignals(False)
         self.teacher_combo.blockSignals(False)
+        self.course_combo.blockSignals(False)
         self._update_filter_texts()
         self.refresh()
 
@@ -268,7 +344,20 @@ class TeacherSalaryWindow(QDialog):
     def refresh(self, *_):
         period_id = self._period_id()
         teacher_id = self._teacher_id()
-        salaries = payroll.list_salaries(period_id=period_id, teacher_id=teacher_id)
+        course_id = self.course_combo.currentData()
+        status_filter = self.status_combo.currentData() or None
+        search_query = self.search_edit.text().strip() or None
+        if course_id is not None or search_query:
+            salaries = payroll.list_salaries_filtered(
+                period_id=period_id, teacher_query=search_query,
+                course_id=course_id, status=status_filter,
+            )
+            if teacher_id is not None:
+                salaries = [s for s in salaries if s.teacher_id == teacher_id]
+        else:
+            salaries = payroll.list_salaries(
+                period_id=period_id, teacher_id=teacher_id, status=status_filter
+            )
         self.salaries = salaries
         teachers = {t.teacher_id: t for t in svc.list_teachers(include_inactive=True)}
         rows = []
@@ -279,7 +368,7 @@ class TeacherSalaryWindow(QDialog):
                 " ".join(p for p in (teacher.first_name, teacher.last_name or "") if p) if teacher else "",
                 svc.percent_text(salary.commission_basis_points),
                 f"{salary.gross_commission_minor / 100:,.2f}",
-                f"{salary.fine_minor / 100:,.2f}",
+                f"{(getattr(salary, 'refund_deduction_minor', 0) or 0) / 100:,.2f}",
                 f"{salary.adjustment_minor / 100:,.2f}",
                 f"{salary.net_salary_minor / 100:,.2f}",
                 i18n.t(salary.status),
@@ -288,6 +377,13 @@ class TeacherSalaryWindow(QDialog):
         _fill(self.table, rows, [s.salary_id for s in salaries])
         try:
             summary = payroll.salary_payment_summary(period_id=period_id, teacher_id=teacher_id)
+            self.dashboard_label.setText(
+                f"{i18n.t('DRAFT')}: {summary['DRAFT']['count']} | "
+                f"{i18n.t('APPROVED')}: {summary['APPROVED']['count']} | "
+                f"{i18n.t('PARTIALLY_PAID')}: {summary['PARTIALLY_PAID']['count']} | "
+                f"{i18n.t('PAID')}: {summary['PAID']['count']} | "
+                f"{i18n.t('VOID')}: {summary['VOID']['count']}"
+            )
             self.summary.setText(
                 i18n.t("Net total: {net} AFN — Paid: {paid} AFN — Outstanding: {out} AFN").format(
                     net=f"{summary['NET_TOTAL_MINOR'] / 100:,.2f}",
@@ -295,6 +391,7 @@ class TeacherSalaryWindow(QDialog):
                     out=f"{summary['OUTSTANDING_MINOR'] / 100:,.2f}")
             )
         except SQLAlchemyError:
+            self.dashboard_label.setText("")
             self.summary.setText("")
         self.current_salary_id = salaries[0].salary_id if salaries else None
 
@@ -342,23 +439,32 @@ class TeacherSalaryWindow(QDialog):
         except (payroll.PayrollError, SQLAlchemyError) as exc:
             QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
 
+    def _prompt_credentials(self, title: str) -> tuple[str | None, str | None] | None:
+        if admins.current_session() is not None:
+            return None, None
+        username, ok = QInputDialog.getText(self, i18n.t(title), i18n.t("Administrator username"))
+        if not ok:
+            return None
+        password, ok = QInputDialog.getText(
+            self, i18n.t(title), i18n.t("Administrator password"), echo=QLineEdit.Password
+        )
+        if not ok:
+            return None
+        return username.strip(), password
+
     def approve(self):
         salary_id = self._selected_salary_id()
         if salary_id is None:
             QMessageBox.information(self, i18n.t("Teacher salary"), i18n.t("Select a salary first."))
             return
-        username, ok = QInputDialog.getText(self, i18n.t("Approve salary"), i18n.t("Administrator username"))
-        if not ok:
+        creds = self._prompt_credentials("Approve salary")
+        if creds is None:
             return
-        password, ok = QInputDialog.getText(self, i18n.t("Approve salary"), i18n.t("Administrator password"))
-        if not ok:
-            return
+        username, password = creds
         try:
-            from app.administrator_service import authenticate_administrator
-            admin = authenticate_administrator(username.strip(), password, action="APPROVE_SALARY_FAILED")
-            payroll.approve_salary(salary_id, admin.admin_id, admin.username)
+            payroll.approve_salary_authorized(salary_id, username=username, password=password)
             self.refresh()
-        except (payroll.PayrollError, SQLAlchemyError, ValueError) as exc:
+        except (payroll.PayrollError, admins.AdministrationError, SQLAlchemyError, ValueError) as exc:
             QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
 
     def pay(self):
@@ -461,21 +567,20 @@ class TeacherSalaryWindow(QDialog):
                                             [i18n.t(d) for d in decisions], 0, False)
         if not ok:
             return
-        username, ok = QInputDialog.getText(self, i18n.t("Decide adjustment"), i18n.t("Administrator username"))
-        if not ok:
+        creds = self._prompt_credentials("Decide adjustment")
+        if creds is None:
             return
-        password, ok = QInputDialog.getText(self, i18n.t("Decide adjustment"), i18n.t("Administrator password"))
-        if not ok:
-            return
+        username, password = creds
         adjustment_id = int(choice.split(":", 1)[0])
         try:
-            from app.administrator_service import authenticate_administrator
-            admin = authenticate_administrator(username.strip(), password, action="DECIDE_ADJUSTMENT_FAILED")
-            payroll.decide_salary_adjustment(
-                adjustment_id, decisions[[i18n.t(d) for d in decisions].index(decision)],
-                admin.admin_id, admin.username)
+            payroll.decide_salary_adjustment_authorized(
+                adjustment_id,
+                decisions[[i18n.t(d) for d in decisions].index(decision)],
+                username=username,
+                password=password,
+            )
             self.refresh()
-        except (payroll.PayrollError, SQLAlchemyError, ValueError) as exc:
+        except (payroll.PayrollError, admins.AdministrationError, SQLAlchemyError, ValueError) as exc:
             QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
 
     def void_salary(self):

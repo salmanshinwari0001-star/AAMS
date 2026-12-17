@@ -3,7 +3,7 @@ attendance and history — every tab is read from the database via services."""
 from typing import ClassVar
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -63,17 +63,26 @@ class TeacherProfileWindow(QDialog):
         ("Attendance", ("Date", "Status", "Remarks")),
         ("Leaves", ("Type", "Start date", "End date", "Status", "Reason", "Decided by")),
         ("Course assignments", ("Offering", "Section", "Valid from", "Valid to", "Commission %", "Source", "Status")),
+        ("Schedule", ("Weekday", "Start", "End", "Offering", "Course", "Room", "Valid from", "Valid to")),
         ("Salary history", ("Period", "Gross commission (AFN)", "Adjustments (AFN)", "Net salary (AFN)", "Status")),
     )
+    WEEKDAYS: ClassVar[tuple[str, ...]] = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
     def __init__(self, parent=None, teacher_id: int | None = None):
         super().__init__(parent)
-        self.resize(940, 620)
+        self.resize(980, 640)
         self.teacher_id = teacher_id
+        self._reveal_national_id = False
         root = QVBoxLayout(self)
         top = QHBoxLayout()
+        self.photo_label = QLabel()
+        self.photo_label.setFixedSize(48, 48)
+        top.addWidget(self.photo_label)
         self.teacher_label = QLabel()
         top.addWidget(self.teacher_label, 1)
+        self.toggle_id_button = QPushButton()
+        self.toggle_id_button.clicked.connect(self._toggle_national_id)
+        top.addWidget(self.toggle_id_button)
         self.select_button = QPushButton()
         self.select_button.clicked.connect(self.choose_teacher)
         top.addWidget(self.select_button)
@@ -94,7 +103,7 @@ class TeacherProfileWindow(QDialog):
             self.tables.append(table)
             self.tabs.addTab(table, "")
         self.rate_table, self.qual_table, self.doc_table, self.att_table, self.leave_table, \
-            self.assign_table, self.salary_table = self.tables
+            self.assign_table, self.schedule_table, self.salary_table = self.tables
 
         actions = QHBoxLayout()
         self.action_buttons = {}
@@ -117,12 +126,18 @@ class TeacherProfileWindow(QDialog):
         self.setWindowTitle(i18n.t("Teacher profile"))
         self.select_button.setText(i18n.t("Choose teacher"))
         self.refresh_button.setText(i18n.t("Refresh"))
+        self.toggle_id_button.setText(i18n.t("Hide ID") if self._reveal_national_id else i18n.t("Show ID"))
         for key, button in self.action_buttons.items():
             button.setText(i18n.t(key))
         self.tabs.setTabText(0, i18n.t("Profile"))
         for index, (title, headers) in enumerate(self.TABS[1:], start=1):
             self.tabs.setTabText(index, i18n.t(title))
             self.tabs.widget(index).setHorizontalHeaderLabels([i18n.t(h) for h in headers])
+        self.refresh()
+
+    def _toggle_national_id(self):
+        self._reveal_national_id = not self._reveal_national_id
+        self.toggle_id_button.setText(i18n.t("Hide ID") if self._reveal_national_id else i18n.t("Show ID"))
         self.refresh()
 
     def choose_teacher(self):
@@ -148,17 +163,29 @@ class TeacherProfileWindow(QDialog):
             self.teacher_label.setText(str(exc))
             return
         teacher = profile["teacher"]
+        photo = svc.teacher_photo_path(self.teacher_id)
+        if photo is not None:
+            pix = QPixmap(str(photo))
+            if not pix.isNull():
+                self.photo_label.setPixmap(pix.scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            else:
+                self.photo_label.clear()
+        else:
+            self.photo_label.clear()
         salary_rows = []
         try:
+            periods = {p.period_id: f"{p.period_start} .. {p.period_end}" for p in payroll.list_periods()}
             salaries = payroll.list_salaries(teacher_id=self.teacher_id)
             for salary in salaries:
                 salary_rows.append([
-                    f"#{salary.period_id}", f"{salary.gross_commission_minor / 100:,.2f}",
+                    periods.get(salary.period_id, f"#{salary.period_id}"),
+                    f"{salary.gross_commission_minor / 100:,.2f}",
                     f"{salary.adjustment_minor / 100:,.2f}", f"{salary.net_salary_minor / 100:,.2f}",
                     i18n.t(salary.status),
                 ])
         except SQLAlchemyError:
             pass
+        nid_value = (teacher.national_id or "") if self._reveal_national_id else svc.mask_national_id(teacher.national_id)
         personal = [
             ("Code", teacher.teacher_code),
             ("Name", " ".join(p for p in (teacher.first_name, teacher.last_name) if p)),
@@ -167,7 +194,8 @@ class TeacherProfileWindow(QDialog):
             ("Date of birth", teacher.date_of_birth or ""),
             ("Phone", teacher.phone or ""),
             ("Email", teacher.email or ""),
-            ("National ID", teacher.national_id or ""),
+            ("National ID", nid_value),
+            ("Salary type", i18n.t((getattr(teacher, "salary_type", None) or "COMMISSION").title())),
             ("Province", teacher.province or ""),
             ("District", teacher.district or ""),
             ("Address", teacher.address or ""),
@@ -220,6 +248,17 @@ class TeacherProfileWindow(QDialog):
              i18n.t("Default") if item["uses_default_rate"] else i18n.t("Override"),
              item["assignment"].status]
             for item in profile["assignments"]
+        ])
+        try:
+            schedule_entries = svc.teacher_schedule(self.teacher_id)
+        except (svc.TeacherError, SQLAlchemyError):
+            schedule_entries = []
+        _fill(self.schedule_table, [
+            [i18n.t(self.WEEKDAYS[e["weekday"]]) if 0 <= e["weekday"] < 7 else str(e["weekday"]),
+             e["start_time"], e["end_time"], e["class_code"],
+             f"{e['course_code']} — {e['course_name']}", e["room_name"],
+             e["valid_from"], e["valid_to"]]
+            for e in schedule_entries
         ])
         _fill(self.salary_table, salary_rows)
 

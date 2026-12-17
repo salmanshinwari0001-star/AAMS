@@ -53,11 +53,14 @@ REPORT_DEFINITIONS = (
     ("TEACHER_DIRECTORY", "Teacher directory"),
     ("TEACHER_PROFILE", "Teacher profile report"),
     ("TEACHER_ASSIGNMENTS", "Teacher course assignment report"),
+    ("TEACHERS_BY_COURSE", "Teachers by course report"),
+    ("TEACHER_WORKLOAD", "Teacher workload report"),
     ("COMMISSION_RATES", "Teacher commission rate history"),
     ("TEACHER_ATTENDANCE", "Teacher attendance report"),
     ("TEACHER_LEAVES", "Teacher leave report"),
     ("MONTHLY_COMMISSION", "Monthly commission calculation report"),
     ("SALARY_REGISTER", "Monthly salary register"),
+    ("SALARY_ADJUSTMENTS", "Salary adjustments report"),
     ("SALARY_PAYMENTS", "Salary payment report"),
     ("OUTSTANDING_SALARIES", "Outstanding salary report"),
     ("QUALIFICATIONS_DOCUMENTS", "Teacher qualifications and documents report"),
@@ -65,8 +68,16 @@ REPORT_DEFINITIONS = (
 )
 
 
-def _report(title: str, headers: list[str], rows: list[list[str]], totals: list[str] | None = None) -> dict:
-    return {"title": title, "headers": headers, "rows": rows, "totals": totals or []}
+def _safe_csv_cell(value) -> str:
+    text = str(value) if value is not None else ""
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
+def _report(title: str, headers: list[str], rows: list[list[str]], totals: list[str] | None = None,
+            formula: str | None = None) -> dict:
+    return {"title": title, "headers": headers, "rows": rows, "totals": totals or [], "formula": formula or ""}
 
 
 def report_teacher_directory(include_inactive: bool = True, query: str | None = None) -> dict:
@@ -102,7 +113,8 @@ def report_teacher_profile(teacher_id: int) -> dict:
         ["Date of birth", teacher.date_of_birth or ""],
         ["Phone", teacher.phone or ""],
         ["Email", teacher.email or ""],
-        ["National ID", teacher.national_id or ""],
+        ["National ID", teacher_service.mask_national_id(teacher.national_id)],
+        ["Salary type", getattr(teacher, "salary_type", None) or "COMMISSION"],
         ["Province", teacher.province or ""],
         ["District", teacher.district or ""],
         ["Address", teacher.address or ""],
@@ -253,6 +265,7 @@ def report_monthly_commission(period_id: int, teacher_id: int | None = None) -> 
              "Net salary (AFN)", "Status"],
             rows,
             ["Total", "", "", "", "", "", "", "", "", _afn(total), ""],
+            formula="Gross = max(0, sum(FEE_RECEIVED commission) - sum(REFUND_ADJUSTMENT deduction)); Net = max(0, Gross - Fine + Approved Adjustments).",
         )
 
 
@@ -286,6 +299,7 @@ def report_salary_register(period_id: int | None = None, teacher_id: int | None 
             rows,
             ["Total", "", "", "", "", _afn(total_net), _afn(total_paid),
              _afn(max(0, total_net - total_paid)), ""],
+            formula="Outstanding = max(0, Net salary - Confirmed payments). Net salary = max(0, Gross - Fine + Approved adjustments).",
         )
 
 
@@ -330,7 +344,10 @@ def report_outstanding_salaries(period_id: int | None = None) -> dict:
         rows = []
         total = 0
         for salary, teacher, period in db.execute(stmt.order_by(FinancialPeriod.period_start.desc())).all():
-            paid = payroll_service.salary_detail(salary.salary_id)["paid_minor"]
+            paid = int(db.scalar(select(func.coalesce(func.sum(SalaryPayment.amount_minor), 0)).where(
+                SalaryPayment.salary_id == salary.salary_id,
+                SalaryPayment.status == "CONFIRMED",
+            )) or 0)
             outstanding = max(0, salary.net_salary_minor - paid)
             total += outstanding
             rows.append([
@@ -405,18 +422,133 @@ def report_payroll_summary(period_id: int | None = None) -> dict:
              "Void", "Net total (AFN)", "Paid total (AFN)", "Outstanding (AFN)"],
             rows,
             ["Total", "", "", "", "", "", "", _afn(total_net), _afn(total_paid), _afn(total_out)],
+            formula="Net = SUM(non-void teacher_salaries.net_salary_minor); Paid = SUM(CONFIRMED salary_payments); Outstanding = Net - Paid",
         )
+
+
+def report_teachers_by_course(active_only: bool = True) -> dict:
+    from app.academic_models import ClassOffering, Course, OfferingTeacherAssignment
+
+    with SessionLocal() as db:
+        stmt = (
+            select(Course, ClassOffering, OfferingTeacherAssignment, Teacher)
+            .join(ClassOffering, ClassOffering.course_id == Course.course_id)
+            .join(OfferingTeacherAssignment, OfferingTeacherAssignment.offering_id == ClassOffering.class_id)
+            .join(Teacher, Teacher.teacher_id == OfferingTeacherAssignment.teacher_id)
+            .order_by(Course.course_name, ClassOffering.class_code, Teacher.teacher_code)
+        )
+        if active_only:
+            stmt = stmt.where(OfferingTeacherAssignment.status == "Active")
+        rows = []
+        for course, offering, assign, teacher in db.execute(stmt).all():
+            rate = (
+                assign.commission_basis_points
+                if assign.commission_basis_points is not None
+                else teacher_service._effective_rate_in_session(db, teacher.teacher_id, assign.valid_from)
+            )
+            rows.append([
+                course.course_code, course.course_name, offering.class_code,
+                teacher.teacher_code, _teacher_name(teacher),
+                assign.valid_from, assign.valid_to or "", _bps(rate), assign.status,
+            ])
+    return _report(
+        "Teachers by course report",
+        ["Course code", "Course", "Offering", "Teacher code", "Teacher",
+         "Valid from", "Valid to", "Commission %", "Status"],
+        rows,
+    )
+
+
+def report_teacher_workload() -> dict:
+    from app.academic_models import OfferingSchedule, OfferingTeacherAssignment
+    from app.models import Enrollment
+
+    with SessionLocal() as db:
+        teachers = list(db.scalars(select(Teacher).where(Teacher.status == "Active").order_by(Teacher.teacher_code)).all())
+        rows = []
+        for teacher in teachers:
+            assigns = list(db.scalars(select(OfferingTeacherAssignment).where(
+                OfferingTeacherAssignment.teacher_id == teacher.teacher_id,
+                OfferingTeacherAssignment.status == "Active",
+            )).all())
+            offering_ids = sorted({a.offering_id for a in assigns})
+            sessions = 0
+            minutes = 0
+            students_count = 0
+            if offering_ids:
+                scheds = list(db.scalars(select(OfferingSchedule).where(
+                    OfferingSchedule.offering_id.in_(offering_ids),
+                    OfferingSchedule.status == "Active",
+                )).all())
+                sessions = len(scheds)
+                for s in scheds:
+                    h1, m1 = map(int, s.start_time.split(":"))
+                    h2, m2 = map(int, s.end_time.split(":"))
+                    minutes += max(0, (h2 * 60 + m2) - (h1 * 60 + m1))
+                students_count = int(db.scalar(
+                    select(func.count(Enrollment.enrollment_id)).where(
+                        Enrollment.class_id.in_(offering_ids),
+                        Enrollment.enrollment_status == "Active",
+                    )
+                ) or 0)
+            rows.append([
+                teacher.teacher_code, _teacher_name(teacher), str(len(offering_ids)),
+                str(sessions), f"{minutes / 60:.1f}", str(students_count),
+            ])
+    return _report(
+        "Teacher workload report",
+        ["Teacher code", "Teacher", "Active offerings", "Weekly sessions", "Weekly hours", "Active students"],
+        rows,
+    )
+
+
+def report_salary_adjustments(period_id: int | None = None, teacher_id: int | None = None) -> dict:
+    from app.finance_models import TeacherSalaryAdjustment
+
+    with SessionLocal() as db:
+        stmt = (
+            select(TeacherSalaryAdjustment, TeacherSalary, Teacher, FinancialPeriod)
+            .join(TeacherSalary, TeacherSalary.salary_id == TeacherSalaryAdjustment.salary_id)
+            .join(Teacher, Teacher.teacher_id == TeacherSalary.teacher_id)
+            .join(FinancialPeriod, FinancialPeriod.period_id == TeacherSalary.period_id)
+            .order_by(TeacherSalaryAdjustment.adjustment_id.desc())
+        )
+        if period_id is not None:
+            stmt = stmt.where(TeacherSalary.period_id == period_id)
+        if teacher_id is not None:
+            stmt = stmt.where(TeacherSalary.teacher_id == teacher_id)
+        rows = []
+        approved_total = 0
+        for adj, salary, teacher, period in db.execute(stmt).all():
+            if adj.status == "APPROVED":
+                approved_total += adj.amount_minor
+            rows.append([
+                period.period_start + " .. " + period.period_end,
+                teacher.teacher_code, _teacher_name(teacher), str(salary.salary_id),
+                adj.adjustment_type, _afn(adj.amount_minor), adj.reason, adj.status,
+                adj.requested_by or "", (adj.approved_at or "")[:19],
+            ])
+    return _report(
+        "Salary adjustments report",
+        ["Period", "Teacher code", "Teacher", "Salary ID", "Type", "Amount (AFN)",
+         "Reason", "Status", "Requested by", "Approved at"],
+        rows,
+        ["Approved net total", "", "", "", "", _afn(approved_total), "", "", "", ""],
+    )
 
 
 REPORT_BUILDERS = {
     "TEACHER_DIRECTORY": report_teacher_directory,
     "TEACHER_PROFILE": report_teacher_profile,
     "TEACHER_ASSIGNMENTS": report_teacher_assignments,
+    "TEACHERS_BY_COURSE": report_teachers_by_course,
+    "TEACHER_WORKLOAD": report_teacher_workload,
     "COMMISSION_RATES": report_commission_rates,
     "TEACHER_ATTENDANCE": report_teacher_attendance,
     "TEACHER_LEAVES": report_teacher_leaves,
     "MONTHLY_COMMISSION": report_monthly_commission,
     "SALARY_REGISTER": report_salary_register,
+    "SALARY_ADJUSTMENTS": report_salary_adjustments,
     "SALARY_PAYMENTS": report_salary_payments,
     "OUTSTANDING_SALARIES": report_outstanding_salaries,
     "QUALIFICATIONS_DOCUMENTS": report_qualifications_documents,
@@ -448,15 +580,17 @@ def report_as_of() -> str:
 
 
 def export_csv(report: dict, path: str) -> str:
-    """Write the report as UTF-8 CSV (opens directly in Excel)."""
+    """Write the report as formula-safe UTF-8 CSV (opens directly in Excel)."""
     with open(path, "w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.writer(handle)
-        writer.writerow([report["title"], "as of " + report_as_of()])
-        writer.writerow(report["headers"])
+        writer.writerow([_safe_csv_cell(report["title"]), "as of " + report_as_of()])
+        if report.get("formula"):
+            writer.writerow([_safe_csv_cell("Calculation formula: " + report["formula"])])
+        writer.writerow([_safe_csv_cell(h) for h in report["headers"]])
         for row in report["rows"]:
-            writer.writerow(row)
+            writer.writerow([_safe_csv_cell(cell) for cell in row])
         if report.get("totals"):
-            writer.writerow(report["totals"])
+            writer.writerow([_safe_csv_cell(cell) for cell in report["totals"]])
     return path
 
 
@@ -473,9 +607,11 @@ def _report_html(report: dict) -> str:
     if report.get("totals"):
         cells = "".join(f"<td><b>{escape(str(value))}</b></td>" for value in report["totals"])
         body.append(f"<tr>{cells}</tr>")
+    formula_html = f"<p><i>{escape(report['formula'])}</i></p>" if report.get("formula") else ""
     return (
         f"<h2>{escape(report['title'])}</h2>"
         f"<p>As of {escape(report_as_of())}</p>"
+        f"{formula_html}"
         "<table border='1' cellspacing='0' cellpadding='4' width='100%'>"
         f"<tr>{header_cells}</tr>{''.join(body)}</table>"
     )

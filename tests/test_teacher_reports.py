@@ -88,7 +88,7 @@ def _setup():
 
 def test_report_definitions_cover_every_builder_once():
     codes = [code for code, _ in reports.REPORT_DEFINITIONS]
-    assert len(codes) == len(set(codes)) == 12
+    assert len(codes) == len(set(codes)) == 15
     assert set(codes) == set(reports.REPORT_BUILDERS)
     for code, title in reports.REPORT_DEFINITIONS:
         assert title and title[0].isupper()
@@ -194,7 +194,8 @@ def test_csv_export_is_excel_friendly_utf8_with_header_and_totals(tmp_path):
     reports.export_csv(commission, str(target2))
     with open(target2, newline="", encoding="utf-8-sig") as handle:
         commission_rows = list(csv.reader(handle))
-    assert len(commission_rows) == 4
+    assert len(commission_rows) == 5
+    assert commission_rows[1][0].startswith("Calculation formula:")
     assert "300.00" in commission_rows[-1]
 
 

@@ -2,12 +2,14 @@
 from typing import ClassVar
 
 from PySide6.QtCore import QDate, Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDateEdit,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -26,6 +28,7 @@ from app import teacher_service as svc
 
 EMPLOYMENT_TYPES = {"FULL_TIME": "Full time", "PART_TIME": "Part time",
                     "CONTRACT": "Contract", "VOLUNTEER": "Volunteer"}
+SALARY_TYPES = {"COMMISSION": "Commission", "FIXED": "Fixed", "HYBRID": "Hybrid"}
 GENDERS = ("Male", "Female", "Other")
 
 
@@ -64,6 +67,22 @@ class TeacherForm(QDialog):
         self.employment_type.addItem("", "")
         for value, label in EMPLOYMENT_TYPES.items():
             self.employment_type.addItem(i18n.t(label), value)
+        self.salary_type = QComboBox()
+        for value, label in SALARY_TYPES.items():
+            self.salary_type.addItem(i18n.t(label), value)
+        self.photo_source: str | None = None
+        self.clear_photo_requested = False
+        self.photo_preview = QLabel()
+        self.photo_preview.setFixedSize(48, 48)
+        self.photo_btn = QPushButton(i18n.t("Choose photo"))
+        self.photo_btn.clicked.connect(self._choose_photo)
+        self.photo_clear_btn = QPushButton(i18n.t("Clear photo"))
+        self.photo_clear_btn.clicked.connect(self._clear_photo)
+        photo_row = QHBoxLayout()
+        photo_row.addWidget(self.photo_preview)
+        photo_row.addWidget(self.photo_btn)
+        photo_row.addWidget(self.photo_clear_btn)
+        photo_row.addStretch(1)
 
         self.joining = QDateEdit(calendarPopup=True)
         self.joining.setDate(QDate.currentDate())
@@ -82,7 +101,8 @@ class TeacherForm(QDialog):
             ("Specialty", self.specialty), ("National ID", self.national_id),
             ("Province", self.province), ("District", self.district),
             ("Education level", self.education_level), ("Gender", self.gender),
-            ("Employment type", self.employment_type), ("Joining date", self.joining),
+            ("Employment type", self.employment_type), ("Salary type", self.salary_type),
+            ("Joining date", self.joining),
             ("Date of birth", self.dob), ("Emergency contact", self.emergency_name),
             ("Emergency phone", self.emergency_phone), ("Address", self.address),
             ("Notes", self.notes), ("Commission %", self.commission),
@@ -90,6 +110,9 @@ class TeacherForm(QDialog):
             label = QLabel()
             self.labels[key] = label
             form.addRow(label, widget)
+        photo_label = QLabel(i18n.t("Photo"))
+        self.labels["Photo"] = photo_label
+        form.addRow(photo_label, photo_row)
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         self.buttons.accepted.connect(self._accept_if_valid)
@@ -122,6 +145,15 @@ class TeacherForm(QDialog):
             index = self.employment_type.findData(record.employment_type)
             if index >= 0:
                 self.employment_type.setCurrentIndex(index)
+        salary_type = getattr(record, "salary_type", None) or "COMMISSION"
+        s_idx = self.salary_type.findData(salary_type)
+        if s_idx >= 0:
+            self.salary_type.setCurrentIndex(s_idx)
+        photo = svc.teacher_photo_path(record.teacher_id)
+        if photo is not None:
+            pix = QPixmap(str(photo))
+            if not pix.isNull():
+                self.photo_preview.setPixmap(pix.scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         joining = QDate.fromString(record.joining_date or "", "yyyy-MM-dd")
         if joining.isValid():
             self.joining.setDate(joining)
@@ -138,6 +170,22 @@ class TeacherForm(QDialog):
         self.commission.setPlaceholderText(i18n.t("0 – 100"))
         self.buttons.button(QDialogButtonBox.Save).setText(i18n.t("Save"))
         self.buttons.button(QDialogButtonBox.Cancel).setText(i18n.t("Cancel"))
+
+    def _choose_photo(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, i18n.t("Choose photo"), "", "Images (*.jpg *.jpeg *.png *.webp)"
+        )
+        if path:
+            self.photo_source = path
+            self.clear_photo_requested = False
+            pix = QPixmap(path)
+            if not pix.isNull():
+                self.photo_preview.setPixmap(pix.scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def _clear_photo(self):
+        self.photo_source = None
+        self.clear_photo_requested = True
+        self.photo_preview.clear()
 
     def values(self) -> dict:
         data = {
@@ -157,6 +205,7 @@ class TeacherForm(QDialog):
             "notes": self.notes.toPlainText().strip() or None,
             "gender": self.gender.currentData() or None,
             "employment_type": self.employment_type.currentData() or None,
+            "salary_type": self.salary_type.currentData() or "COMMISSION",
             "joining_date": self.joining.date().toString("yyyy-MM-dd"),
         }
         if self.dob.date() != self.dob.minimumDate():
@@ -258,13 +307,15 @@ class TeacherRegistrationWindow(QDialog):
         if dialog.exec():
             try:
                 teacher_id, code = svc.create_teacher(dialog.values())
+                if dialog.photo_source:
+                    svc.set_teacher_photo(teacher_id, dialog.photo_source)
                 QMessageBox.information(
                     self, i18n.t("Teacher registration"),
                     i18n.t("Teacher {code} registered.").format(code=code),
                 )
                 self.refresh()
                 self._last_teacher_id = teacher_id
-            except (svc.TeacherError, SQLAlchemyError, ValueError) as exc:
+            except (svc.TeacherError, SQLAlchemyError, ValueError, OSError) as exc:
                 QMessageBox.warning(self, i18n.t("Cannot save"), str(exc))
 
     def edit_teacher(self):
@@ -275,8 +326,12 @@ class TeacherRegistrationWindow(QDialog):
         if dialog.exec():
             try:
                 svc.update_teacher(teacher.teacher_id, dialog.values())
+                if dialog.photo_source:
+                    svc.set_teacher_photo(teacher.teacher_id, dialog.photo_source)
+                elif dialog.clear_photo_requested:
+                    svc.clear_teacher_photo(teacher.teacher_id)
                 self.refresh()
-            except (svc.TeacherError, SQLAlchemyError, ValueError) as exc:
+            except (svc.TeacherError, SQLAlchemyError, ValueError, OSError) as exc:
                 QMessageBox.warning(self, i18n.t("Cannot save"), str(exc))
 
     def activate_teacher(self):

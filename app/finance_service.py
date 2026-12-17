@@ -431,7 +431,17 @@ def financial_summary(start_date: str, end_date: str) -> dict[str, int]:
         refunds = int(db.scalar(select(func.coalesce(func.sum(Refund.amount_minor), 0)).where(Refund.status == "PAID", Refund.paid_at >= start_ts, Refund.paid_at <= end_ts)) or 0)
         other_income = int(db.scalar(select(func.coalesce(func.sum(OtherIncome.amount_minor), 0)).where(OtherIncome.status == "CONFIRMED", OtherIncome.received_at >= start_ts, OtherIncome.received_at <= end_ts)) or 0)
         expenses = int(db.scalar(select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(Expense.status == "APPROVED", Expense.incurred_on >= start.isoformat(), Expense.incurred_on <= end.isoformat())) or 0)
-        salaries = int(db.scalar(select(func.coalesce(func.sum(TeacherSalary.net_salary_minor), 0)).where(TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")), TeacherSalary.calculated_at >= start_ts, TeacherSalary.calculated_at <= end_ts)) or 0)
+        # Recognize salaries by their FinancialPeriod dates (matching _period_totals),
+        # so a salary calculated on Feb 2 for January stays in January's P&L.
+        salaries = int(db.scalar(
+            select(func.coalesce(func.sum(TeacherSalary.net_salary_minor), 0))
+            .join(FinancialPeriod, FinancialPeriod.period_id == TeacherSalary.period_id)
+            .where(
+                TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")),
+                FinancialPeriod.period_end >= start.isoformat(),
+                FinancialPeriod.period_start <= end.isoformat(),
+            )
+        ) or 0)
         incoming = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(CashMovement.status == "CONFIRMED", CashMovement.direction == "IN", CashMovement.occurred_at <= end_ts)) or 0)
         outgoing = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(CashMovement.status == "CONFIRMED", CashMovement.direction == "OUT", CashMovement.occurred_at <= end_ts)) or 0)
         opening = int(db.scalar(select(func.coalesce(func.sum(FinancialAccount.opening_balance_minor), 0)).where(FinancialAccount.opening_date <= end.isoformat())) or 0)

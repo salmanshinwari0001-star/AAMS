@@ -72,6 +72,7 @@ class Teacher(Base):
         CheckConstraint("commission_basis_points IS NULL OR commission_basis_points BETWEEN 0 AND 10000", name="ck_teacher_commission_rate"),
         CheckConstraint("gender IS NULL OR gender IN ('Male','Female','Other')", name="ck_teacher_gender"),
         CheckConstraint("employment_type IS NULL OR employment_type IN ('FULL_TIME','PART_TIME','CONTRACT','VOLUNTEER')", name="ck_teacher_employment_type"),
+        CheckConstraint("salary_type IN ('COMMISSION','FIXED','HYBRID')", name="ck_teacher_salary_type"),
         Index("ix_teachers_name", "first_name", "father_name"),
         Index("ix_teachers_phone", "phone"),
     )
@@ -100,6 +101,11 @@ class Teacher(Base):
     emergency_contact_name: Mapped[str | None] = mapped_column(String(120))
     emergency_contact_phone: Mapped[str | None] = mapped_column(String(40))
     notes: Mapped[str | None] = mapped_column(Text)
+    # Phase 2 additions (schema v12): optional photo under DATA_DIR/photos/teachers/ and salary type.
+    photo_path: Mapped[str | None] = mapped_column(Text)
+    salary_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="COMMISSION", server_default="COMMISSION"
+    )
 
 
 class TeacherCommissionRate(Base):

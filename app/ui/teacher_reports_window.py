@@ -1,4 +1,4 @@
-"""PySide6 teacher reports window: 12 reports with CSV, PDF and print export."""
+"""PySide6 teacher reports window: 15 reports with formula display, CSV, PDF and print export."""
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -100,13 +100,18 @@ class TeacherReportsWindow(QDialog):
 
     def update_params(self, *_):
         code = self.report_combo.currentData()
-        needs_period = code in ("MONTHLY_COMMISSION", "PAYROLL_SUMMARY")
+        needs_period = code in (
+            "MONTHLY_COMMISSION", "PAYROLL_SUMMARY", "SALARY_REGISTER",
+            "SALARY_PAYMENTS", "OUTSTANDING_SALARIES", "SALARY_ADJUSTMENTS",
+        )
         needs_teacher = code in ("TEACHER_PROFILE",)
         self.period_combo.setEnabled(needs_period)
         self.teacher_combo.setEnabled(needs_teacher or code in (
             "TEACHER_ASSIGNMENTS", "COMMISSION_RATES", "TEACHER_ATTENDANCE",
             "TEACHER_LEAVES", "MONTHLY_COMMISSION", "SALARY_REGISTER",
-            "SALARY_PAYMENTS", "QUALIFICATIONS_DOCUMENTS"))
+            "SALARY_PAYMENTS", "OUTSTANDING_SALARIES", "SALARY_ADJUSTMENTS",
+            "TEACHER_WORKLOAD", "QUALIFICATIONS_DOCUMENTS",
+        ))
 
     def run_report(self):
         code = self.report_combo.currentData()
@@ -127,7 +132,8 @@ class TeacherReportsWindow(QDialog):
                 params["teacher_id"] = self.teacher_combo.currentData()
         else:
             if self.period_combo.currentData() is not None and code in ("PAYROLL_SUMMARY", "SALARY_REGISTER",
-                                                                        "SALARY_PAYMENTS", "OUTSTANDING_SALARIES"):
+                                                                        "SALARY_PAYMENTS", "OUTSTANDING_SALARIES",
+                                                                        "SALARY_ADJUSTMENTS"):
                 params["period_id"] = self.period_combo.currentData()
             if self.teacher_combo.currentData() is not None and code != "PAYROLL_SUMMARY":
                 params["teacher_id"] = self.teacher_combo.currentData()
@@ -147,8 +153,12 @@ class TeacherReportsWindow(QDialog):
         for row_index, row in enumerate(rows):
             for column_index, value in enumerate(row):
                 self.table.setItem(row_index, column_index, QTableWidgetItem(str(value)))
-        self.status_label.setText(
-            i18n.t("{title}: {count} rows").format(title=i18n.t(report["title"]), count=len(report["rows"])))
+        status_text = i18n.t("{title}: {count} rows").format(
+            title=i18n.t(report["title"]), count=len(report["rows"])
+        )
+        if report.get("formula"):
+            status_text = f"{status_text} — {report['formula']}"
+        self.status_label.setText(status_text)
 
     def export_csv(self):
         if self.current_report is None:

@@ -10,7 +10,7 @@ from sqlalchemy import Engine, text
 
 from app.database import Base
 
-CURRENT_SCHEMA_VERSION = 11
+CURRENT_SCHEMA_VERSION = 12
 
 
 def _migration_1_initial_metadata(connection) -> None:
@@ -403,6 +403,24 @@ def _migration_11_security_and_backup_hardening(connection) -> None:
     Base.metadata.create_all(connection, tables=[Base.metadata.tables["backup_history"]])
 
 
+def _migration_12_teacher_payroll_hardening(connection) -> None:
+    """Add teacher photo/salary_type, salary refund_deduction_minor and legacy assignment FK."""
+    _add_columns(connection, "teachers", {
+        "photo_path": "TEXT",
+        "salary_type": "VARCHAR(20) NOT NULL DEFAULT 'COMMISSION' CHECK (salary_type IN ('COMMISSION','FIXED','HYBRID'))",
+    })
+    _add_columns(connection, "teacher_salaries", {
+        "refund_deduction_minor": "INTEGER NOT NULL DEFAULT 0 CHECK (refund_deduction_minor >= 0)",
+    })
+    _add_columns(connection, "teacher_salary_lines", {
+        "legacy_assignment_id": "INTEGER REFERENCES teacher_assignments(assignment_id) ON DELETE RESTRICT",
+    })
+    connection.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS ix_salary_lines_legacy_assignment "
+        "ON teacher_salary_lines(legacy_assignment_id)"
+    )
+
+
 MIGRATIONS = {
     1: _migration_1_initial_metadata,
     2: _migration_2_teacher_commission,
@@ -415,6 +433,7 @@ MIGRATIONS = {
     9: _migration_9_teacher_management,
     10: _migration_10_student_leaves,
     11: _migration_11_security_and_backup_hardening,
+    12: _migration_12_teacher_payroll_hardening,
 }
 
 

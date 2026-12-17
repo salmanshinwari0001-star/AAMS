@@ -20,7 +20,7 @@ from app.academic_models import (
 )
 from app.database import SessionLocal
 from app.fee_models import AcademicYear, FeePlan, StudentFeeAssignment
-from app.models import AuditLog, Enrollment, Program, Student
+from app.models import Enrollment, Program, Student
 
 
 class CourseManagementError(ValueError): pass
@@ -32,7 +32,23 @@ def _date(value,label):
 def _dates_overlap(a,b,c,d):return (b is None or c<=b) and (d is None or a<=d)
 def _times_overlap(a,b,c,d):return a<d and c<b
 def _audit(db,action,entity,record_id,actor=None,detail=None):
-    db.add(AuditLog(student_id=None,action=action,changed_fields=detail or entity,action_date=_now(),actor=actor or "Administrator"))
+    from app.administrator_service import current_session
+    from app.audit_service import log_audit_in_session
+
+    session = current_session()
+    log_audit_in_session(
+        db,
+        action=action,
+        action_type=action,
+        entity_type=entity,
+        entity_id=str(record_id),
+        changed_fields=detail or entity,
+        description=detail or f"{action} on {entity}#{record_id}",
+        result="SUCCESS",
+        source_module="course_service",
+        actor=actor or (session.username if session else "Administrator"),
+        administrator_id=session.admin_id if session else None,
+    )
 def _save(db,row,message):
     db.add(row)
     try:db.flush()

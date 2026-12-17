@@ -248,6 +248,7 @@ class TeacherSalary(Base):
     __table_args__ = (
         CheckConstraint("commission_basis_points BETWEEN 0 AND 10000", name="ck_salary_rate"),
         CheckConstraint("gross_commission_minor >= 0 AND fine_minor >= 0 AND net_salary_minor >= 0", name="ck_salary_amounts"),
+        CheckConstraint("refund_deduction_minor >= 0", name="ck_salary_refund_deduction"),
         CheckConstraint("status IN ('DRAFT','APPROVED','PARTIALLY_PAID','PAID','VOID')", name="ck_salary_status"),
         UniqueConstraint("teacher_id", "period_id", name="uq_salary_teacher_period"),
         Index("ix_salary_period_status", "period_id", "status"),
@@ -257,6 +258,7 @@ class TeacherSalary(Base):
     period_id: Mapped[int] = mapped_column(ForeignKey("financial_periods.period_id", ondelete="RESTRICT"), nullable=False)
     commission_basis_points: Mapped[int] = mapped_column(Integer, nullable=False)
     gross_commission_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    refund_deduction_minor: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     fine_minor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     adjustment_minor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     net_salary_minor: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -301,6 +303,7 @@ class TeacherSalaryLine(Base):
     refund_allocation_id: Mapped[int | None] = mapped_column(ForeignKey("refund_allocations.refund_allocation_id", ondelete="RESTRICT"))
     monthly_fee_charge_id: Mapped[int] = mapped_column(ForeignKey("monthly_fee_charges.id", ondelete="RESTRICT"), nullable=False)
     teacher_assignment_id: Mapped[int | None] = mapped_column(ForeignKey("offering_teacher_assignments.assignment_id", ondelete="RESTRICT"))
+    legacy_assignment_id: Mapped[int | None] = mapped_column(ForeignKey("teacher_assignments.assignment_id", ondelete="RESTRICT"))
     transaction_at: Mapped[str] = mapped_column(String, nullable=False)
     commission_base_minor: Mapped[int] = mapped_column(Integer, nullable=False)
     rate_bps: Mapped[int] = mapped_column(Integer, nullable=False)

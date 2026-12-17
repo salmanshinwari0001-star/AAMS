@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
 GENDERS = {"Male", "Female", "Other"}
 EMPLOYMENT_TYPES = {"FULL_TIME", "PART_TIME", "CONTRACT", "VOLUNTEER"}
+SALARY_TYPES = {"COMMISSION", "FIXED", "HYBRID"}
 
 
 class TeacherInput(BaseModel):
@@ -28,6 +29,7 @@ class TeacherInput(BaseModel):
     district: str | None = Field(default=None, max_length=100)
     education_level: str | None = Field(default=None, max_length=100)
     employment_type: str | None = Field(default=None, max_length=20)
+    salary_type: str = Field(default="COMMISSION", max_length=20)
     emergency_contact_name: str | None = Field(default=None, max_length=120)
     emergency_contact_phone: str | None = Field(default=None, max_length=40)
     notes: str | None = Field(default=None, max_length=4000)
@@ -66,6 +68,14 @@ class TeacherInput(BaseModel):
         if value not in EMPLOYMENT_TYPES:
             raise ValueError("Choose a valid employment type.")
         return value
+
+    @field_validator("salary_type")
+    @classmethod
+    def valid_salary_type(cls, value):
+        clean = (value or "COMMISSION").strip().upper()
+        if clean not in SALARY_TYPES:
+            raise ValueError("Choose COMMISSION, FIXED, or HYBRID salary type.")
+        return clean
 
     @field_validator("date_of_birth")
     @classmethod

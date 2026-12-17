@@ -27,6 +27,7 @@ from app.academic_models import (
     OfferingSchedule,
     OfferingTeacherAssignment,
     Teacher,
+    TeacherAssignment,
     TeacherAttendance,
     TeacherCommissionRate,
     TeacherDocument,
@@ -34,7 +35,7 @@ from app.academic_models import (
     TeacherQualification,
 )
 from app.database import DATA_DIR, SessionLocal
-from app.models import AuditLog
+from app.models import Enrollment
 from app.validation.teacher_schema import TeacherInput
 
 TEACHER_CODE_PREFIX = "TCH-"
@@ -67,11 +68,33 @@ def _parse_date(value, label: str) -> date:
 
 
 def _audit(db, action: str, entity: str, record_id: int, actor: str | None, detail: str | None = None) -> None:
-    db.add(AuditLog(
-        student_id=None, action=action,
+    from app.administrator_service import current_session
+    from app.audit_service import log_audit_in_session
+
+    session = current_session()
+    log_audit_in_session(
+        db,
+        action=action,
+        action_type=action,
+        entity_type=entity,
+        entity_id=str(record_id),
         changed_fields=f"{entity}#{record_id}" + (f": {detail}" if detail else ""),
-        action_date=_now(), actor=actor or "Administrator",
-    ))
+        description=detail or f"{action} on {entity}#{record_id}",
+        result="SUCCESS",
+        source_module="teacher_service",
+        actor=actor or (session.username if session else "Administrator"),
+        administrator_id=session.admin_id if session else None,
+    )
+
+
+def mask_national_id(value: str | None) -> str:
+    """Mask sensitive national ID values for summary/profile display (keeps last 4 chars)."""
+    text = (value or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 4:
+        return "*" * len(text)
+    return "*" * (len(text) - 4) + text[-4:]
 
 
 # ---------------------------------------------------------------- commission rates
@@ -139,24 +162,89 @@ def commission_history(teacher_id: int) -> list[TeacherCommissionRate]:
 
 
 def _offering_rate_total(db, offering_id: int, valid_from: str, valid_to: str | None,
-                         exclude_assignment_id: int | None = None) -> int:
-    """Sum of effective commission bps for active assignments overlapping a date range."""
+                         exclude_assignment_id: int | None = None,
+                         pending_teacher_id: int | None = None,
+                         pending_rate_bps: int | None = None) -> int:
+    """Return the PEAK combined effective commission bps across the date range.
+
+    Evaluates every assignment boundary and every teacher default commission
+    rate-change date inside the overlapping window so a mid-year rate hike can
+    never silently push combined offering commission past 100%.
+    """
     rows = db.scalars(select(OfferingTeacherAssignment).where(
         OfferingTeacherAssignment.offering_id == offering_id,
         OfferingTeacherAssignment.status == "Active",
     )).all()
-    total = 0
-    for row in rows:
-        if exclude_assignment_id is not None and row.assignment_id == exclude_assignment_id:
+    overlapping = [
+        row for row in rows
+        if (exclude_assignment_id is None or row.assignment_id != exclude_assignment_id)
+        and _dates_overlap(valid_from, valid_to, row.valid_from, row.valid_to)
+    ]
+    window_end = valid_to or "9999-12-31"
+    breakpoints = {valid_from}
+    teacher_ids = {row.teacher_id for row in overlapping if row.commission_basis_points is None}
+    if pending_teacher_id is not None and pending_rate_bps is None:
+        teacher_ids.add(pending_teacher_id)
+    for row in overlapping:
+        if row.valid_from >= valid_from and row.valid_from <= window_end:
+            breakpoints.add(row.valid_from)
+        if row.valid_to is not None:
+            next_day = (date.fromisoformat(row.valid_to) + timedelta(days=1)).isoformat()
+            if valid_from <= next_day <= window_end:
+                breakpoints.add(next_day)
+    # Also consider active legacy TeacherAssignment overlaps on enrollments of this offering.
+    assigned_teacher_ids = {row.teacher_id for row in overlapping}
+    if pending_teacher_id is not None:
+        assigned_teacher_ids.add(pending_teacher_id)
+    legacy_candidates = db.scalars(
+        select(TeacherAssignment)
+        .join(Enrollment, Enrollment.enrollment_id == TeacherAssignment.enrollment_id)
+        .where(Enrollment.class_id == offering_id)
+    ).all()
+    legacy_rows: list[TeacherAssignment] = []
+    for leg in legacy_candidates:
+        if leg.teacher_id in assigned_teacher_ids:
             continue
-        if not _dates_overlap(valid_from, valid_to, row.valid_from, row.valid_to):
-            continue
-        if row.commission_basis_points is not None:
-            total += row.commission_basis_points
-        else:
-            anchor = max(valid_from, row.valid_from)
-            total += _effective_rate_in_session(db, row.teacher_id, anchor) or 0
-    return total
+        if _dates_overlap(valid_from, valid_to, leg.assigned_from, leg.assigned_to):
+            legacy_rows.append(leg)
+            if leg.commission_basis_points is None:
+                teacher_ids.add(leg.teacher_id)
+            if valid_from <= leg.assigned_from <= window_end:
+                breakpoints.add(leg.assigned_from)
+            if leg.assigned_to is not None:
+                next_day = (date.fromisoformat(leg.assigned_to) + timedelta(days=1)).isoformat()
+                if valid_from <= next_day <= window_end:
+                    breakpoints.add(next_day)
+    if teacher_ids:
+        rates = db.scalars(select(TeacherCommissionRate).where(
+            TeacherCommissionRate.teacher_id.in_(teacher_ids)
+        )).all()
+        for rate_row in rates:
+            if valid_from <= rate_row.effective_from <= window_end:
+                breakpoints.add(rate_row.effective_from)
+    peak = 0
+    for day in sorted(breakpoints):
+        day_total = 0
+        for row in overlapping:
+            if row.valid_from <= day and (row.valid_to is None or row.valid_to >= day):
+                if row.commission_basis_points is not None:
+                    day_total += row.commission_basis_points
+                else:
+                    day_total += _effective_rate_in_session(db, row.teacher_id, day) or 0
+        for leg in legacy_rows:
+            if leg.assigned_from <= day and (leg.assigned_to is None or leg.assigned_to >= day):
+                if leg.commission_basis_points is not None:
+                    day_total += leg.commission_basis_points
+                else:
+                    day_total += _effective_rate_in_session(db, leg.teacher_id, day) or 0
+        if pending_teacher_id is not None:
+            day_total += (
+                pending_rate_bps
+                if pending_rate_bps is not None
+                else (_effective_rate_in_session(db, pending_teacher_id, day) or 0)
+            )
+        peak = max(peak, day_total)
+    return peak
 
 
 def set_teacher_commission(teacher_id: int, commission_percent, effective_from: str | None = None,
@@ -202,9 +290,17 @@ def _set_commission_in_session(db, teacher_id: int, bps: int, effective_from: st
     for assignment in assignments:
         if assignment.valid_to is not None and assignment.valid_to < effective_from:
             continue
-        total = _offering_rate_total(db, assignment.offering_id, assignment.valid_from,
-                                     assignment.valid_to, exclude_assignment_id=assignment.assignment_id)
-        if total + bps > 10000:
+        check_start = max(assignment.valid_from, effective_from)
+        peak = _offering_rate_total(
+            db,
+            assignment.offering_id,
+            check_start,
+            assignment.valid_to,
+            exclude_assignment_id=assignment.assignment_id,
+            pending_teacher_id=teacher_id,
+            pending_rate_bps=bps,
+        )
+        if peak > 10000:
             raise TeacherError(
                 "The total active commission for an offering would exceed 100%; "
                 "lower another teacher's rate first (rates are never redistributed automatically)."
@@ -294,6 +390,7 @@ def update_teacher(teacher_id: int, data: dict, actor: str | None = None,
             "national_id": teacher.national_id, "province": teacher.province,
             "district": teacher.district, "education_level": teacher.education_level,
             "employment_type": teacher.employment_type,
+            "salary_type": getattr(teacher, "salary_type", None) or "COMMISSION",
             "emergency_contact_name": teacher.emergency_contact_name,
             "emergency_contact_phone": teacher.emergency_contact_phone,
             "notes": teacher.notes, "joining_date": teacher.joining_date,
@@ -585,9 +682,13 @@ def assign_teacher(offering_id: int, teacher_id: int, valid_from: str, valid_to:
                     raise TeacherError("Teacher has a conflicting schedule in another Offering.")
             new_rate = override_bps if override_bps is not None else (
                 _effective_rate_in_session(db, teacher_id, start.isoformat()) or 0)
-            total = _offering_rate_total(db, offering_id, start.isoformat(),
-                                         end.isoformat() if end else None)
-            if total + new_rate > 10000:
+            peak = _offering_rate_total(
+                db, offering_id, start.isoformat(),
+                end.isoformat() if end else None,
+                pending_teacher_id=teacher_id,
+                pending_rate_bps=override_bps,
+            )
+            if peak > 10000:
                 raise TeacherError(
                     "The total active commission for this offering would exceed 100%; "
                     "lower another teacher's rate first (rates are never redistributed automatically)."
@@ -661,11 +762,16 @@ def update_assignment_rate(assignment_id: int, commission_percent=None,
             raise TeacherError("Assignment not found.")
         if row.status != "Active":
             raise TeacherError("Only an active assignment can change its commission rate.")
-        new_rate = override_bps if override_bps is not None else (
-            _effective_rate_in_session(db, row.teacher_id, row.valid_from) or 0)
-        total = _offering_rate_total(db, row.offering_id, row.valid_from, row.valid_to,
-                                     exclude_assignment_id=assignment_id)
-        if total + new_rate > 10000:
+        peak = _offering_rate_total(
+            db,
+            row.offering_id,
+            row.valid_from,
+            row.valid_to,
+            exclude_assignment_id=assignment_id,
+            pending_teacher_id=row.teacher_id,
+            pending_rate_bps=override_bps,
+        )
+        if peak > 10000:
             raise TeacherError(
                 "The total active commission for this offering would exceed 100%; "
                 "lower another teacher's rate first (rates are never redistributed automatically)."
@@ -1154,3 +1260,143 @@ def list_leaves(teacher_id: int | None = None, status: str | None = None) -> lis
             stmt = stmt.where(TeacherLeave.status == status.upper())
         return list(db.scalars(stmt.order_by(TeacherLeave.start_date.desc(),
                                              TeacherLeave.leave_id.desc())).all())
+
+
+# ---------------------------------------------------------------- teacher photos & schedules
+ALLOWED_PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
+
+
+def _teacher_photo_root() -> Path:
+    from app import database
+
+    root = (Path(database.DATA_DIR) / "photos" / "teachers").resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def set_teacher_photo(teacher_id: int, source_path: str | Path, actor: str | None = None) -> Path:
+    """Validate and save a teacher profile photo under DATA_DIR/photos/teachers/."""
+    from PIL import Image, UnidentifiedImageError
+
+    from app import database
+
+    src = Path(source_path)
+    if not src.is_file() or src.is_symlink():
+        raise TeacherError("Choose a valid photo file.")
+    ext = src.suffix.lower()
+    if ext not in ALLOWED_PHOTO_EXTS:
+        raise TeacherError("Photo must be JPG, PNG, or WEBP.")
+    if src.stat().st_size > MAX_PHOTO_BYTES:
+        raise TeacherError("Photo file exceeds the 5 MB limit.")
+    try:
+        with Image.open(src) as img:
+            img.verify()
+    except (UnidentifiedImageError, OSError) as exc:
+        raise TeacherError("The selected file is not a valid image.") from exc
+
+    root = _teacher_photo_root()
+    dest = (root / f"teacher-{teacher_id}-{uuid4().hex[:8]}{ext}").resolve()
+    if root not in dest.parents:
+        raise TeacherError("Invalid teacher photo destination.")
+    dest.write_bytes(src.read_bytes())
+    rel_path = dest.relative_to(Path(database.DATA_DIR).resolve()).as_posix()
+    with SessionLocal.begin() as db:
+        teacher = db.get(Teacher, teacher_id)
+        if not teacher:
+            dest.unlink(missing_ok=True)
+            raise TeacherError("Teacher not found.")
+        old_rel = teacher.photo_path
+        teacher.photo_path = rel_path
+        teacher.updated_at = _now()
+        _audit(db, "SET_TEACHER_PHOTO", "teachers", teacher_id, actor, f"photo={dest.name}")
+    if old_rel:
+        old_file = (Path(database.DATA_DIR).resolve() / old_rel).resolve()
+        if root in old_file.parents and old_file.is_file():
+            old_file.unlink(missing_ok=True)
+    return dest
+
+
+def clear_teacher_photo(teacher_id: int, actor: str | None = None) -> None:
+    """Remove the teacher's current profile photo cleanly."""
+    from app import database
+
+    root = _teacher_photo_root()
+    with SessionLocal.begin() as db:
+        teacher = db.get(Teacher, teacher_id)
+        if not teacher:
+            raise TeacherError("Teacher not found.")
+        old_rel = teacher.photo_path
+        teacher.photo_path = None
+        teacher.updated_at = _now()
+        _audit(db, "CLEAR_TEACHER_PHOTO", "teachers", teacher_id, actor)
+    if old_rel:
+        old_file = (Path(database.DATA_DIR).resolve() / old_rel).resolve()
+        if root in old_file.parents and old_file.is_file():
+            old_file.unlink(missing_ok=True)
+
+
+def teacher_photo_path(teacher_id: int) -> Path | None:
+    """Return the resolved safe filesystem path of a teacher's photo, if present."""
+    from app import database
+
+    with SessionLocal() as db:
+        teacher = db.get(Teacher, teacher_id)
+        if not teacher or not teacher.photo_path:
+            return None
+        root = (Path(database.DATA_DIR) / "photos" / "teachers").resolve()
+        candidate = (Path(database.DATA_DIR).resolve() / teacher.photo_path).resolve()
+        if root not in candidate.parents or not candidate.is_file():
+            return None
+        return candidate
+
+
+def teacher_schedule(teacher_id: int, on_date: str | None = None) -> list[dict]:
+    """Return weekly OfferingSchedule entries for all active assignments of a teacher."""
+    from app.academic_models import Classroom, Course
+
+    day = _parse_date(on_date, "Schedule date").isoformat() if on_date else None
+    with SessionLocal() as db:
+        if db.get(Teacher, teacher_id) is None:
+            raise TeacherError("Teacher not found.")
+        stmt = (
+            select(OfferingSchedule, ClassOffering, Course, Classroom, OfferingTeacherAssignment)
+            .join(OfferingTeacherAssignment,
+                  OfferingTeacherAssignment.offering_id == OfferingSchedule.offering_id)
+            .join(ClassOffering, ClassOffering.class_id == OfferingSchedule.offering_id)
+            .join(Course, Course.course_id == ClassOffering.course_id)
+            .outerjoin(Classroom, Classroom.room_id == OfferingSchedule.room_id)
+            .where(
+                OfferingTeacherAssignment.teacher_id == teacher_id,
+                OfferingTeacherAssignment.status == "Active",
+                OfferingSchedule.status == "Active",
+            )
+            .order_by(OfferingSchedule.weekday, OfferingSchedule.start_time)
+        )
+        if day:
+            stmt = stmt.where(
+                OfferingTeacherAssignment.valid_from <= day,
+                (OfferingTeacherAssignment.valid_to.is_(None))
+                | (OfferingTeacherAssignment.valid_to >= day),
+                OfferingSchedule.valid_from <= day,
+                (OfferingSchedule.valid_to.is_(None))
+                | (OfferingSchedule.valid_to >= day),
+            )
+        rows = db.execute(stmt).all()
+        return [
+            {
+                "weekday": sched.weekday,
+                "start_time": sched.start_time,
+                "end_time": sched.end_time,
+                "offering_id": offering.class_id,
+                "class_code": offering.class_code,
+                "course_code": course.course_code,
+                "course_name": course.course_name,
+                "room_name": room.room_name if room else "",
+                "valid_from": sched.valid_from,
+                "valid_to": sched.valid_to or "",
+                "assignment_from": assign.valid_from,
+                "assignment_to": assign.valid_to or "",
+            }
+            for sched, offering, course, room, assign in rows
+        ]

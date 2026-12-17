@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -19,8 +20,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import administrator_service as admins
+from app import calendar_utils, i18n
 from app import finance_service as fin
-from app import i18n
 from app.database import SessionLocal
 from app.finance_models import (
     FinancialCloseSnapshot,
@@ -38,7 +39,7 @@ CORRECTION_TARGETS = (
     ("MONTHLY_FEE_CHARGE", "RECEIVABLE"),
     ("FEE_ADJUSTMENT", "RECEIVABLE"),
 )
-PERIOD_STATUS_KEYS = {"OPEN": "OPEN", "CLOSED": "CLOSED", "REVIEW": "REVIEW"}
+PERIOD_STATUS_KEYS = {"OPEN": "OPEN", "CLOSED": "CLOSED", "REVIEW": "REVIEW", "APPROVED": "APPROVED"}
 
 
 def _table(headers: list[str]) -> QTableWidget:
@@ -63,6 +64,8 @@ class MonthlyCloseWindow(QDialog):
     ACTION_KEYS: ClassVar[tuple[tuple[str, str], ...]] = (
         ("New month period", "new_period"),
         ("Submit for review", "submit_selected"),
+        ("Approve period…", "approve_selected"),
+        ("Return to OPEN…", "return_selected"),
         ("Close month…", "close_selected"),
         ("Reopen month…", "reopen_selected"),
         ("Post correction…", "post_correction"),
@@ -70,7 +73,7 @@ class MonthlyCloseWindow(QDialog):
         ("Refresh", "refresh"),
     )
     PERIOD_HEADERS: ClassVar[tuple[str, ...]] = (
-        "ID", "Start", "End", "Status", "Generation", "Reopens", "Closed at",
+        "ID", "Start (Greg / SH)", "End", "Status", "Approved at", "Reopens", "Closed at",
     )
     CORRECTION_HEADERS: ClassVar[tuple[str, ...]] = (
         "ID", "Type", "Target", "Ledger", "Amount (AFN)", "Closed period",
@@ -143,14 +146,15 @@ class MonthlyCloseWindow(QDialog):
                 FinancialPeriodReopen.period_id, FinancialPeriodReopen.generation)).all()
             rows = [list(r) for r in db.execute(
                 select(FinancialPeriod.period_id, FinancialPeriod.period_start, FinancialPeriod.period_end,
-                       FinancialPeriod.status, FinancialPeriod.reopen_count, FinancialPeriod.closed_at)
+                       FinancialPeriod.status, FinancialPeriod.reopen_count, FinancialPeriod.closed_at,
+                       FinancialPeriod.approved_at)
             ).all()]
             admin = admins.get_administrator(db)
             self._period_rows = rows
             _fill(self.period_table, [
-                [r[0], r[1], r[2],
+                [r[0], calendar_utils.format_dual_date(r[1]), r[2],
                  f"{i18n.t(PERIOD_STATUS_KEYS.get(r[3], str(r[3])))} (gen {r[4]})",
-                 r[4], r[4], r[5] or ""] for r in rows
+                 (r[6] or "")[:19], r[4], (r[5] or "")[:19]] for r in rows
             ])
             _fill(self.correction_table, [
                 [c.correction_id, c.correction_type, f"{c.target_type} #{c.target_id}", c.ledger,
@@ -185,12 +189,16 @@ class MonthlyCloseWindow(QDialog):
             return None
         return int(self._period_rows[row][0])
 
-    def _ask_credentials(self, title: str) -> tuple[str, str] | None:
+    def _ask_credentials(self, title: str, *, allow_session: bool = False) -> tuple[str | None, str | None] | None:
+        if allow_session and admins.is_authenticated():
+            return None, None
         title = i18n.t(title)
         username, ok = QInputDialog.getText(self, title, i18n.t("Administrator username"))
         if not ok:
             return None
-        password, ok = QInputDialog.getText(self, title, i18n.t("Administrator password"))
+        password, ok = QInputDialog.getText(
+            self, title, i18n.t("Administrator password"), echo=QLineEdit.Password
+        )
         if not ok:
             return None
         return username, password
@@ -221,11 +229,36 @@ class MonthlyCloseWindow(QDialog):
             return
         self._run(lambda: fin.submit_period_for_review(period_id, "Administrator"))
 
+    def approve_selected(self):
+        period_id = self._selected_period_id()
+        if period_id is None:
+            return
+        credentials = self._ask_credentials("Approve period — authorize", allow_session=True)
+        if credentials is None:
+            return
+        username, password = credentials
+        self._run(lambda: fin.approve_financial_period_authorized(period_id, username, password))
+
+    def return_selected(self):
+        period_id = self._selected_period_id()
+        if period_id is None:
+            return
+        reason, ok = QInputDialog.getText(
+            self, i18n.t("Return to OPEN…"), i18n.t("Reason")
+        )
+        if not ok:
+            return
+        credentials = self._ask_credentials("Return to OPEN — authorize", allow_session=True)
+        if credentials is None:
+            return
+        username, password = credentials
+        self._run(lambda: fin.return_period_to_open(period_id, reason, username=username, password=password))
+
     def close_selected(self):
         period_id = self._selected_period_id()
         if period_id is None:
             return
-        credentials = self._ask_credentials("Close month — authorize")
+        credentials = self._ask_credentials("Close month — authorize", allow_session=True)
         if credentials is None:
             return
         username, password = credentials
@@ -306,7 +339,9 @@ class MonthlyCloseWindow(QDialog):
         password_label = i18n.t("Password (minimum {count} characters)").format(
             count=admins.PASSWORD_MIN_LENGTH
         )
-        password, ok = QInputDialog.getText(self, i18n.t("Administrator setup"), password_label)
+        password, ok = QInputDialog.getText(
+            self, i18n.t("Administrator setup"), password_label, echo=QLineEdit.Password
+        )
         if not ok:
             return
         self._run(lambda: admins.create_administrator(username, password))

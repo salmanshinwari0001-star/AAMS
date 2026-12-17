@@ -79,11 +79,35 @@ def _signed_money(value) -> int:
         raise FinanceError("Amount may have at most two decimal places.")
     return int(integral)
 
-def _audit(db, action: str, entity: str, record_id: int, actor: str | None, reason: str | None = None):
+def _audit(db, action: str, entity: str, record_id: int | None, actor: str | None, reason: str | None = None, *, result: str = "SUCCESS"):
+    from app.administrator_service import current_session
+
+    sess = current_session()
+    resolved_actor = (actor or (sess.username if sess else "Administrator")).strip() or "Administrator"
     db.add(AuditLog(
-        student_id=None, action=action, changed_fields=json.dumps({"entity": entity, "id": record_id, "reason": reason}, ensure_ascii=False),
-        action_date=_now(), actor=actor or "Administrator",
+        student_id=None,
+        action=action,
+        changed_fields=json.dumps({"entity": entity, "id": record_id, "reason": reason}, ensure_ascii=False),
+        action_date=_now(),
+        actor=resolved_actor,
+        administrator_id=sess.admin_id if sess else None,
+        action_type=action,
+        entity_type=entity,
+        entity_id=record_id,
+        description=reason or action,
+        reason=(reason or "").strip() or None,
+        result=result,
+        source_module="finance_service",
     ))
+
+
+def _guard_session(action: str, actor: str | None = None) -> str | None:
+    from app.administrator_service import is_session_enforcement_enabled
+
+    if is_session_enforcement_enabled():
+        admin = require_authenticated_session(action=action)
+        return admin.username
+    return actor
 
 def create_financial_period(period_start: str, period_end: str) -> int:
     try:
@@ -99,16 +123,70 @@ def create_financial_period(period_start: str, period_end: str) -> int:
             raise FinanceError("Financial period overlaps an existing period.")
         row = FinancialPeriod(period_start=period_start, period_end=period_end, status="OPEN")
         db.add(row); db.flush()
+        _audit(db, "CREATE_FINANCIAL_PERIOD", "financial_periods", row.period_id, "SYSTEM", f"{period_start}..{period_end}")
         return row.period_id
 
 
 def submit_period_for_review(period_id: int, actor: str | None = None) -> None:
+    actor = _guard_session("SUBMIT_PERIOD_REVIEW_DENIED", actor)
     with SessionLocal.begin() as db:
         period = db.get(FinancialPeriod, period_id)
         if not period or period.status != "OPEN":
             raise FinanceError("Only an open financial period can be submitted for review.")
         period.status = "REVIEW"
         _audit(db, "SUBMIT_FINANCIAL_PERIOD_REVIEW", "financial_periods", period_id, actor)
+
+
+def approve_financial_period(period_id: int, admin_id: int, actor: str | None = None) -> None:
+    """Advance a financial period from REVIEW to APPROVED (freezes ordinary edits)."""
+    verify_legacy_admin_call(admin_id, action="APPROVE_FINANCIAL_PERIOD_DENIED")
+    with SessionLocal.begin() as db:
+        period = _current_period(db, period_id)
+        if period.status != "REVIEW":
+            raise FinanceError("Only a financial period under REVIEW can be approved.")
+        _require_administrator(db, admin_id)
+        period.status = "APPROVED"
+        period.approved_by_admin_id = admin_id
+        period.approved_at = _now()
+        _audit(db, "APPROVE_FINANCIAL_PERIOD", "financial_periods", period_id, actor)
+
+
+def approve_financial_period_authorized(
+    period_id: int,
+    username: str | None = None,
+    password: str | None = None,
+) -> None:
+    """Authenticate administrator session/credentials, then approve a period under REVIEW."""
+    admin = require_authenticated_session(
+        action="APPROVE_FINANCIAL_PERIOD_FAILED", username=username, password=password
+    )
+    approve_financial_period(period_id, admin.admin_id, actor=admin.username)
+
+
+def return_period_to_open(
+    period_id: int,
+    reason: str,
+    *,
+    username: str | None = None,
+    password: str | None = None,
+) -> None:
+    """Return a REVIEW or APPROVED (not yet CLOSED) period back to OPEN with a documented reason."""
+    cleaned = (reason or "").strip()
+    if not cleaned:
+        raise FinanceError("A documented reason is required to return a period to OPEN.")
+    admin = require_authenticated_session(
+        action="RETURN_PERIOD_OPEN_DENIED", username=username, password=password
+    )
+    with SessionLocal.begin() as db:
+        period = _current_period(db, period_id)
+        if period.status not in {"REVIEW", "APPROVED"}:
+            raise FinanceError("Only a REVIEW or APPROVED period can be returned to OPEN.")
+        prev = period.status
+        period.status = "OPEN"
+        period.approved_by_admin_id = None
+        period.approved_at = None
+        _audit(db, "RETURN_FINANCIAL_PERIOD_OPEN", "financial_periods", period_id, admin.username,
+               f"{prev} -> OPEN: {cleaned}")
 
 
 def create_expense_category(code: str, name: str) -> int:
@@ -119,6 +197,7 @@ def create_expense_category(code: str, name: str) -> int:
         with SessionLocal.begin() as db:
             row = ExpenseCategory(code=code, name=name, is_active=1)
             db.add(row); db.flush()
+            _audit(db, "CREATE_EXPENSE_CATEGORY", "expense_categories", row.category_id, "SYSTEM", f"{code}: {name}")
             return row.category_id
     except IntegrityError as exc:
         raise FinanceError("Expense category code or name already exists.") from exc
@@ -144,10 +223,14 @@ def create_financial_account(name: str, account_type: str, opening_balance="0", 
     except IntegrityError as exc:
         raise FinanceError("Account name already exists or violates a database constraint.") from exc
 
-def _check_open_period(db, when: str) -> None:
-    period = db.scalar(select(FinancialPeriod).where(FinancialPeriod.period_start <= when[:10], FinancialPeriod.period_end >= when[:10]))
-    if period and period.status == "CLOSED":
-        raise FinanceError("This date is in a closed financial period; post a documented correction in an open period.")
+def _check_open_period(db, when) -> None:
+    """Block ordinary financial writes when a date falls in a REVIEW, APPROVED, or CLOSED period."""
+    day = when.isoformat()[:10] if hasattr(when, "isoformat") else str(when)[:10]
+    period = db.scalar(select(FinancialPeriod).where(FinancialPeriod.period_start <= day, FinancialPeriod.period_end >= day))
+    if period and period.status in {"REVIEW", "APPROVED", "CLOSED"}:
+        if period.status == "CLOSED":
+            raise FinanceError("This date is in a closed financial period; post a documented correction in an open period.")
+        raise FinanceError(f"This date is in a financial period currently in {period.status}; ordinary changes are frozen.")
 
 def _ensure_funds(db, account: FinancialAccount, when: str, amount: int) -> None:
     incoming = db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(
@@ -202,6 +285,7 @@ def _next_expense_movement_source_id(db, expense_id: int, account_id: int) -> st
 
 
 def create_expense(category_id: int, amount, incurred_on: str, description: str, recipient_name: str | None = None, course_id: int | None = None, actor: str | None = None, status: str = "APPROVED") -> int:
+    actor = _guard_session("CREATE_EXPENSE_DENIED", actor)
     value = _money(amount)
     status_code = (status or "APPROVED").upper()
     if status_code not in {"DRAFT", "APPROVED"}:
@@ -226,6 +310,7 @@ def create_expense(category_id: int, amount, incurred_on: str, description: str,
         raise FinanceError("Expense date must be YYYY-MM-DD.") from exc
 
 def record_expense_payment(expense_id: int, account_id: int, amount, paid_at: str, method: str, actor: str | None = None) -> int:
+    actor = _guard_session("PAY_EXPENSE_DENIED", actor)
     value = _money(amount)
     try:
         when = datetime.fromisoformat(paid_at)
@@ -249,6 +334,7 @@ def record_expense_payment(expense_id: int, account_id: int, amount, paid_at: st
 
 def record_fee_payment_movement(payment_id: int, account_id: int, actor: str | None = None) -> int:
     """Explicitly bind a confirmed legacy fee receipt to its real cash/bank account."""
+    actor = _guard_session("RECONCILE_FEE_RECEIPT_DENIED", actor)
     with SessionLocal.begin() as db:
         payment = db.get(Payment, payment_id)
         account = db.get(FinancialAccount, account_id)
@@ -260,6 +346,7 @@ def record_fee_payment_movement(payment_id: int, account_id: int, actor: str | N
         if exists:
             raise FinanceError("This receipt already has a cash movement.")
         amount = _money(payment.amount_received)
+        payment.account_id = account_id
         movement = CashMovement(account_id=account_id, occurred_at=when, direction="IN", amount_minor=amount,
                                 source_type="PAYMENT", source_id=str(payment_id), status="CONFIRMED")
         db.add(movement); db.flush(); _audit(db, "RECONCILE_FEE_RECEIPT", "payments", payment_id, actor)
@@ -279,6 +366,7 @@ def pay_teacher_salary(salary_id: int, account_id: int, amount, paid_at: str, me
 
 
 def transfer_between_accounts(from_account_id: int, to_account_id: int, amount, occurred_at: str, actor: str | None = None) -> str:
+    actor = _guard_session("TRANSFER_ACCOUNTS_DENIED", actor)
     value = _money(amount)
     if from_account_id == to_account_id: raise FinanceError("Transfer accounts must be different.")
     try: when = datetime.fromisoformat(occurred_at)
@@ -296,6 +384,7 @@ def transfer_between_accounts(from_account_id: int, to_account_id: int, amount, 
     return group
 
 def request_refund(payment_id: int, amount, reason: str, actor: str | None = None) -> int:
+    actor = _guard_session("REQUEST_REFUND_DENIED", actor)
     value = _money(amount)
     reason = (reason or "").strip()
     if not reason:
@@ -305,12 +394,14 @@ def request_refund(payment_id: int, amount, reason: str, actor: str | None = Non
         if not payment or payment.is_void:
             raise FinanceError("Refund must reference a confirmed, non-void payment.")
         _check_open_period(db, _now())
+        _check_open_period(db, payment.paid_at)
         row = Refund(payment_id=payment_id, amount_minor=value, reason=reason, status="PENDING", created_at=_now())
         db.add(row); db.flush(); _audit(db, "REQUEST_REFUND", "fee_refunds", row.refund_id, actor, reason)
         return row.refund_id
 
 
 def record_other_income(category: str, amount, received_at: str, account_id: int, actor: str | None = None, description: str | None = None) -> int:
+    actor = _guard_session("RECORD_OTHER_INCOME_DENIED", actor)
     value = _money(amount)
     try: when = datetime.fromisoformat(received_at)
     except ValueError as exc: raise FinanceError("Income timestamp must be ISO format.") from exc
@@ -418,19 +509,72 @@ def _correction_cash_effect(totals: dict[str, int]) -> int:
 
 
 def financial_summary(start_date: str, end_date: str) -> dict[str, int]:
+    """Calculate the documented 11-point financial summary in integer AFN pul.
+
+    Accounting policy (documented hybrid cash/accrual — never treats cash balance as profit):
+    - Fee income (fee_income_minor) = confirmed non-void Payment.amount_received in [start, end]
+      (broken out by cash / bank / other methods; unallocated_credit_minor tracks the unapplied slice).
+    - Billed charges (total_charges_minor) & discounts (total_discounts_minor) are accrual memo lines
+      keyed by MonthlyFeeCharge.due_date in [start, end] — NOT added to income (prevents double counting).
+    - Expenses & teacher salaries are recognized on accrual basis when APPROVED
+      (expenses by incurred_on; salaries by overlapping FinancialPeriod dates).
+    - salary_paid_minor tracks actual CONFIRMED SalaryPayment outflows dated in [start, end].
+    - net_cash_movement_minor = confirmed IN - OUT cash movements in [start, end] excluding
+      internal TRANSFER pairs; cash_bank_balance_minor = cumulative opening + IN - OUT through end.
+    - profit_loss_minor = fee_income + other_income - refunds - expenses - salary_recognized.
+    """
     try:
         start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
     except ValueError as exc:
         raise FinanceError("Report dates must use YYYY-MM-DD.") from exc
     if end < start:
         raise FinanceError("Report end date cannot precede its start date.")
-    start_ts, end_ts = start.isoformat(), end.isoformat() + "T23:59:59.999999"
+    start_iso, end_iso = start.isoformat(), end.isoformat()
+    start_ts, end_ts = start_iso, end_iso + "T23:59:59.999999"
+    from app.fee_models import FeeAdjustment, MonthlyFeeCharge
+
     with SessionLocal() as db:
         payments = db.scalars(select(Payment).where(Payment.is_void.is_(False), Payment.paid_at >= start_ts, Payment.paid_at <= end_ts)).all()
-        fee_income = sum((_money(p.amount_received) for p in payments), 0)
+        fee_income = 0
+        cash_collected = 0
+        bank_collected = 0
+        other_method_collected = 0
+        payment_ids = []
+        for p in payments:
+            amt = _money(p.amount_received)
+            fee_income += amt
+            payment_ids.append(p.id)
+            if p.payment_method == "CASH":
+                cash_collected += amt
+            elif p.payment_method == "BANK":
+                bank_collected += amt
+            else:
+                other_method_collected += amt
+        allocated_minor = 0
+        if payment_ids:
+            alloc_rows = db.scalars(
+                select(PaymentAllocation.allocated_amount).where(PaymentAllocation.payment_id.in_(payment_ids))
+            ).all()
+            allocated_minor = sum((_money(a) for a in alloc_rows), 0)
+        unallocated_credit = max(0, fee_income - allocated_minor)
+
+        charges = db.scalars(
+            select(MonthlyFeeCharge).where(
+                MonthlyFeeCharge.due_date >= start, MonthlyFeeCharge.due_date <= end
+            )
+        ).all()
+        total_charges = sum((_money(c.amount_due, allow_zero=True) for c in charges), 0)
+        charge_ids = [c.id for c in charges]
+        total_discounts = 0
+        if charge_ids:
+            adj_rows = db.scalars(
+                select(FeeAdjustment.amount).where(FeeAdjustment.monthly_fee_charge_id.in_(charge_ids))
+            ).all()
+            total_discounts = sum((_money(a, allow_zero=True) for a in adj_rows), 0)
+
         refunds = int(db.scalar(select(func.coalesce(func.sum(Refund.amount_minor), 0)).where(Refund.status == "PAID", Refund.paid_at >= start_ts, Refund.paid_at <= end_ts)) or 0)
         other_income = int(db.scalar(select(func.coalesce(func.sum(OtherIncome.amount_minor), 0)).where(OtherIncome.status == "CONFIRMED", OtherIncome.received_at >= start_ts, OtherIncome.received_at <= end_ts)) or 0)
-        expenses = int(db.scalar(select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(Expense.status == "APPROVED", Expense.incurred_on >= start.isoformat(), Expense.incurred_on <= end.isoformat())) or 0)
+        expenses = int(db.scalar(select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(Expense.status == "APPROVED", Expense.incurred_on >= start_iso, Expense.incurred_on <= end_iso)) or 0)
         # Recognize salaries by their FinancialPeriod dates (matching _period_totals),
         # so a salary calculated on Feb 2 for January stays in January's P&L.
         salaries = int(db.scalar(
@@ -438,24 +582,57 @@ def financial_summary(start_date: str, end_date: str) -> dict[str, int]:
             .join(FinancialPeriod, FinancialPeriod.period_id == TeacherSalary.period_id)
             .where(
                 TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")),
-                FinancialPeriod.period_end >= start.isoformat(),
-                FinancialPeriod.period_start <= end.isoformat(),
+                FinancialPeriod.period_end >= start_iso,
+                FinancialPeriod.period_start <= end_iso,
             )
         ) or 0)
+        salary_paid = int(db.scalar(
+            select(func.coalesce(func.sum(SalaryPayment.amount_minor), 0)).where(
+                SalaryPayment.status == "CONFIRMED",
+                SalaryPayment.paid_at >= start_ts,
+                SalaryPayment.paid_at <= end_ts,
+            )
+        ) or 0)
+        period_in = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(
+            CashMovement.status == "CONFIRMED",
+            CashMovement.direction == "IN",
+            CashMovement.source_type != "TRANSFER",
+            CashMovement.occurred_at >= start_ts,
+            CashMovement.occurred_at <= end_ts,
+        )) or 0)
+        period_out = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(
+            CashMovement.status == "CONFIRMED",
+            CashMovement.direction == "OUT",
+            CashMovement.source_type != "TRANSFER",
+            CashMovement.occurred_at >= start_ts,
+            CashMovement.occurred_at <= end_ts,
+        )) or 0)
         incoming = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(CashMovement.status == "CONFIRMED", CashMovement.direction == "IN", CashMovement.occurred_at <= end_ts)) or 0)
         outgoing = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(CashMovement.status == "CONFIRMED", CashMovement.direction == "OUT", CashMovement.occurred_at <= end_ts)) or 0)
-        opening = int(db.scalar(select(func.coalesce(func.sum(FinancialAccount.opening_balance_minor), 0)).where(FinancialAccount.opening_date <= end.isoformat())) or 0)
-        corrections = _correction_totals(db, start.isoformat(), end.isoformat())
+        opening = int(db.scalar(select(func.coalesce(func.sum(FinancialAccount.opening_balance_minor), 0)).where(FinancialAccount.opening_date <= end_iso)) or 0)
+        corrections = _correction_totals(db, start_iso, end_iso)
         fee_income += corrections["FEE_INCOME"]
         refunds += corrections["REFUNDS"]
         other_income += corrections["OTHER_INCOME"]
         expenses += corrections["EXPENSES"]
         salaries += corrections["SALARY"]
+        corr_cash = _correction_cash_effect(corrections)
         return {
-            "fee_income_minor": fee_income, "refunds_minor": refunds, "other_income_minor": other_income,
-            "expenses_minor": expenses, "salary_recognized_minor": salaries,
+            "total_charges_minor": total_charges,
+            "total_discounts_minor": total_discounts,
+            "cash_collected_minor": cash_collected,
+            "bank_collected_minor": bank_collected,
+            "other_method_collected_minor": other_method_collected,
+            "unallocated_credit_minor": unallocated_credit,
+            "fee_income_minor": fee_income,
+            "refunds_minor": refunds,
+            "other_income_minor": other_income,
+            "expenses_minor": expenses,
+            "salary_recognized_minor": salaries,
+            "salary_paid_minor": salary_paid,
+            "net_cash_movement_minor": period_in - period_out + corr_cash,
             "profit_loss_minor": fee_income + other_income - refunds - expenses - salaries,
-            "cash_bank_balance_minor": opening + incoming - outgoing + _correction_cash_effect(corrections),
+            "cash_bank_balance_minor": opening + incoming - outgoing + corr_cash,
             "corrections_minor": sum(corrections.values()),
         }
 
@@ -539,7 +716,25 @@ def _compute_close_values(db, period: FinancialPeriod) -> dict[str, int]:
     incomes = int(incomes) + corrections["OTHER_INCOME"]
     expenses = int(expenses) + corrections["EXPENSES"]
     salary = int(salary) + corrections["SALARY"]
-    cash += _correction_cash_effect(corrections)
+    # Attribute correction cash effects to the real account type (CASH vs BANK) when linked.
+    corr_rows = db.scalars(select(FinancialCorrection).where(
+        FinancialCorrection.posted_on >= period.period_start,
+        FinancialCorrection.posted_on <= period.period_end,
+        FinancialCorrection.ledger.in_(("FEE_INCOME", "OTHER_INCOME", "REFUNDS")),
+    )).all()
+    for corr in corr_rows:
+        signed = -corr.amount_minor if corr.ledger == "REFUNDS" else corr.amount_minor
+        src_type = "PAYMENT" if corr.target_type == "PAYMENT" else corr.target_type
+        acct_type = db.scalar(
+            select(FinancialAccount.account_type)
+            .join(CashMovement, CashMovement.account_id == FinancialAccount.account_id)
+            .where(CashMovement.source_type == src_type, CashMovement.source_id == str(corr.target_id))
+            .limit(1)
+        )
+        if acct_type == "BANK":
+            bank += signed
+        else:
+            cash += signed
     receivable += corrections["RECEIVABLE"]
     pl = int(fees) + int(incomes) - int(refunds) - int(expenses) - int(salary)
     values = [int(fees), int(refunds), int(incomes), int(expenses), int(salary), receivable, payable, cash, bank, pl]
@@ -562,8 +757,8 @@ def close_financial_period(period_id: int, admin_id: int, actor: str | None = No
     verify_legacy_admin_call(admin_id, action="CLOSE_FINANCIAL_PERIOD_DENIED")
     with SessionLocal.begin() as db:
         period = _current_period(db, period_id)
-        if period.status != "REVIEW":
-            raise FinanceError("Period must be under review and a valid administrator is required.")
+        if period.status not in {"REVIEW", "APPROVED"}:
+            raise FinanceError("Period must be under review or approved before closing.")
         _require_administrator(db, admin_id)
         generation = int(period.reopen_count or 0) + 1
         existing = db.scalar(select(FinancialCloseSnapshot).where(
@@ -598,9 +793,15 @@ def close_financial_period(period_id: int, admin_id: int, actor: str | None = No
         return snapshot.snapshot_id
 
 
-def close_financial_period_authorized(period_id: int, username: str, password: str) -> int:
-    """Authenticate the single administrator, then close the period under review."""
-    admin = authenticate_administrator(username, password, action="CLOSE_FINANCIAL_PERIOD_FAILED")
+def close_financial_period_authorized(
+    period_id: int,
+    username: str | None = None,
+    password: str | None = None,
+) -> int:
+    """Authenticate administrator session/credentials, then close the period under review/approved."""
+    admin = require_authenticated_session(
+        action="CLOSE_FINANCIAL_PERIOD_FAILED", username=username, password=password
+    )
     return close_financial_period(period_id, admin.admin_id, actor=admin.username)
 
 
@@ -1002,6 +1203,7 @@ def list_expenses(
 
 
 def approve_expense(expense_id: int, admin_id: int | None = None, actor: str | None = None) -> None:
+    actor = _guard_session("APPROVE_EXPENSE_DENIED", actor)
     if admin_id is not None:
         verify_legacy_admin_call(admin_id, action="APPROVE_EXPENSE_DENIED")
     with SessionLocal.begin() as db:
@@ -1019,6 +1221,7 @@ def approve_expense(expense_id: int, admin_id: int | None = None, actor: str | N
 
 
 def void_expense(expense_id: int, reason: str, actor: str | None = None) -> None:
+    actor = _guard_session("VOID_EXPENSE_DENIED", actor)
     reason = (reason or "").strip()
     if not reason:
         raise FinanceError("A documented reason is required to void an expense.")
@@ -1070,6 +1273,7 @@ def list_other_income(
 
 
 def void_other_income(income_id: int, reason: str, actor: str | None = None) -> None:
+    actor = _guard_session("VOID_OTHER_INCOME_DENIED", actor)
     reason = (reason or "").strip()
     if not reason:
         raise FinanceError("A documented reason is required to void an income record.")
@@ -1213,6 +1417,7 @@ def list_refunds(status: str | None = None) -> list[dict]:
 
 
 def reject_refund(refund_id: int, reason: str, actor: str | None = None) -> None:
+    actor = _guard_session("REJECT_REFUND_DENIED", actor)
     reason = (reason or "").strip()
     if not reason:
         raise FinanceError("A documented reason is required to reject a refund.")

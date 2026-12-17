@@ -378,8 +378,8 @@ def test_migration_v11_to_v12_preserves_data_and_is_idempotent():
                 "VALUES (1, 1, 1, 2500, 10000, 0, 0, 10000, 'DRAFT', '2026-01-31T00:00:00')"
             ))
 
-        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 12
-        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 12
+        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 13
+        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 13
 
         insp = inspect(engine)
         assert {"photo_path", "salary_type"} <= {c["name"] for c in insp.get_columns("teachers")}

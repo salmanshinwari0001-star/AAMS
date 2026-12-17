@@ -102,10 +102,22 @@ class MonthlyFeeCharge(Base):
 
 class Payment(Base):
     __tablename__ = "payments"
-    __table_args__ = (CheckConstraint("amount_received > 0 AND amount_received <= 9999999999.99", name="ck_payment_amount"), CheckConstraint("payment_method IN ('CASH','BANK','MOBILE','OTHER')", name="ck_payment_method"), Index("ix_payments_student_paid_at", "student_id", "paid_at"))
+    __table_args__ = (
+        CheckConstraint("amount_received > 0 AND amount_received <= 9999999999.99", name="ck_payment_amount"),
+        CheckConstraint("payment_method IN ('CASH','BANK','MOBILE','OTHER')", name="ck_payment_method"),
+        Index("ix_payments_student_paid_at", "student_id", "paid_at"),
+        Index(
+            "uq_payments_method_reference",
+            "payment_method",
+            "reference_no",
+            unique=True,
+            sqlite_where=text("reference_no IS NOT NULL AND trim(reference_no) <> '' AND is_void = 0"),
+        ),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     receipt_no: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.student_id"), nullable=False)
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("financial_accounts.account_id", ondelete="RESTRICT"))
     paid_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     amount_received: Mapped[Decimal] = mapped_column(Numeric(12,2), nullable=False)
     payment_method: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -125,7 +137,11 @@ class PaymentAllocation(Base):
 
 class FeeAdjustment(Base):
     __tablename__ = "fee_adjustments"
-    __table_args__ = (CheckConstraint("amount >= 0 AND amount <= 9999999999.99", name="ck_adjustment_amount"), CheckConstraint("adjustment_type IN ('DISCOUNT','WAIVER','CORRECTION')", name="ck_adjustment_type"), Index("ix_adjustments_assignment", "student_fee_assignment_id"))
+    __table_args__ = (
+        CheckConstraint("amount >= 0 AND amount <= 9999999999.99", name="ck_adjustment_amount"),
+        CheckConstraint("adjustment_type IN ('DISCOUNT','WAIVER','SCHOLARSHIP','CORRECTION')", name="ck_adjustment_type"),
+        Index("ix_adjustments_assignment", "student_fee_assignment_id"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     student_fee_assignment_id: Mapped[int] = mapped_column(ForeignKey("student_fee_assignments.id"), nullable=False)
     monthly_fee_charge_id: Mapped[int | None] = mapped_column(ForeignKey("monthly_fee_charges.id"))

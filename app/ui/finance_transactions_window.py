@@ -1013,21 +1013,20 @@ class FinanceTransactionsWindow(QDialog):
         if not accounts:
             QMessageBox.information(self, i18n.t("Accounts & transfers"), i18n.t("Create an active account first."))
             return
-        username, ok = QInputDialog.getText(
-            self, i18n.t("Approve & pay refund"), i18n.t("Administrator username")
-        )
-        if not ok:
-            return
-        password, ok = QInputDialog.getText(
-            self, i18n.t("Approve & pay refund"), i18n.t("Administrator password")
-        )
-        if not ok:
-            return
-        try:
-            admin = admins.authenticate_administrator(username, password, action="APPROVE_REFUND_FAILED")
-        except admins.AdministrationError as exc:
-            QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
-            return
+        if admins.is_authenticated():
+            username, password = None, None
+        else:
+            username, ok = QInputDialog.getText(
+                self, i18n.t("Approve & pay refund"), i18n.t("Administrator username")
+            )
+            if not ok:
+                return
+            password, ok = QInputDialog.getText(
+                self, i18n.t("Approve & pay refund"), i18n.t("Administrator password"),
+                echo=QLineEdit.Password,
+            )
+            if not ok:
+                return
         options = [f"{a['account'].account_id}: {a['account'].account_name}" for a in accounts]
         choice, ok = QInputDialog.getItem(
             self, i18n.t("Approve & pay refund"), i18n.t("Account"), options, 0, False
@@ -1055,8 +1054,9 @@ class FinanceTransactionsWindow(QDialog):
                 i18n.t("Refund amount exceeds the refundable payment allocations."),
             )
             return
-        self._run(lambda: fin.approve_refund(
-            refund.refund_id, account_id, admin.admin_id, _now_iso_timestamp(), planned, actor=admin.username
+        self._run(lambda: fin.approve_refund_authorized(
+            refund.refund_id, account_id, _now_iso_timestamp(), planned,
+            username=username, password=password,
         ))
 
     def reject_refund(self):

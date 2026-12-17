@@ -16,11 +16,18 @@ from app.database import Base
 
 class FinancialPeriod(Base):
     __tablename__ = "financial_periods"
-    __table_args__ = (CheckConstraint("period_end >= period_start", name="ck_financial_period_dates"), CheckConstraint("status IN ('OPEN','REVIEW','CLOSED')", name="ck_financial_period_status"), CheckConstraint("reopen_count >= 0", name="ck_financial_period_reopen_count"), UniqueConstraint("period_start", "period_end", name="uq_financial_period_dates"))
+    __table_args__ = (
+        CheckConstraint("period_end >= period_start", name="ck_financial_period_dates"),
+        CheckConstraint("status IN ('OPEN','REVIEW','APPROVED','CLOSED')", name="ck_financial_period_status"),
+        CheckConstraint("reopen_count >= 0", name="ck_financial_period_reopen_count"),
+        UniqueConstraint("period_start", "period_end", name="uq_financial_period_dates"),
+    )
     period_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     period_start: Mapped[str] = mapped_column(String(10), nullable=False)
     period_end: Mapped[str] = mapped_column(String(10), nullable=False)
     status: Mapped[str] = mapped_column(String(10), nullable=False, default="OPEN")
+    approved_by_admin_id: Mapped[int | None] = mapped_column(ForeignKey("administrator_accounts.admin_id", ondelete="RESTRICT"))
+    approved_at: Mapped[str | None] = mapped_column(String)
     # Incremented each time an authorized administrator reopens a closed month.
     # The closed-period triggers only lock rows while the matching period is CLOSED,
     # so reopening restores write access without weakening historical immutability.

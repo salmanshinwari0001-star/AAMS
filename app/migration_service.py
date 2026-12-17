@@ -10,7 +10,7 @@ from sqlalchemy import Engine, text
 
 from app.database import Base
 
-CURRENT_SCHEMA_VERSION = 12
+CURRENT_SCHEMA_VERSION = 13
 
 
 def _migration_1_initial_metadata(connection) -> None:
@@ -421,6 +421,121 @@ def _migration_12_teacher_payroll_hardening(connection) -> None:
     )
 
 
+def _rebuild_financial_periods_table(connection) -> None:
+    """Widen financial_periods.status CHECK to include APPROVED and add approval columns."""
+    period_sql = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type='table' AND name='financial_periods'")
+    ).scalar_one_or_none()
+    if period_sql and "'APPROVED'" in period_sql and "approved_by_admin_id" in period_sql:
+        return
+    cols = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(financial_periods)")}
+    # Preserve existing trigger definitions referencing financial_periods so they survive rebuild.
+    saved_triggers = [
+        row[0]
+        for row in connection.execute(
+            text("SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name='financial_periods' AND sql IS NOT NULL")
+        ).all()
+    ]
+    fk_was_on = connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+    if fk_was_on:
+        connection.exec_driver_sql("PRAGMA foreign_keys = OFF")
+    try:
+        connection.exec_driver_sql("""
+            CREATE TABLE financial_periods_new (
+                period_id INTEGER NOT NULL,
+                period_start VARCHAR(10) NOT NULL,
+                period_end VARCHAR(10) NOT NULL,
+                status VARCHAR(10) NOT NULL,
+                approved_by_admin_id INTEGER,
+                approved_at VARCHAR,
+                reopen_count INTEGER DEFAULT 0 NOT NULL,
+                closed_at VARCHAR,
+                reopened_at VARCHAR,
+                PRIMARY KEY (period_id),
+                CONSTRAINT ck_financial_period_dates CHECK (period_end >= period_start),
+                CONSTRAINT ck_financial_period_status CHECK (status IN ('OPEN','REVIEW','APPROVED','CLOSED')),
+                CONSTRAINT ck_financial_period_reopen_count CHECK (reopen_count >= 0),
+                CONSTRAINT uq_financial_period_dates UNIQUE (period_start, period_end),
+                FOREIGN KEY(approved_by_admin_id) REFERENCES administrator_accounts (admin_id) ON DELETE RESTRICT
+            )
+        """)
+        copy_cols = sorted(c for c in cols if c in {
+            "period_id", "period_start", "period_end", "status",
+            "reopen_count", "closed_at", "reopened_at",
+            "approved_by_admin_id", "approved_at",
+        })
+        connection.exec_driver_sql(
+            f"INSERT INTO financial_periods_new ({', '.join(copy_cols)}) "
+            f"SELECT {', '.join(copy_cols)} FROM financial_periods"
+        )
+        connection.exec_driver_sql("DROP TABLE financial_periods")
+        connection.exec_driver_sql("ALTER TABLE financial_periods_new RENAME TO financial_periods")
+        for trig_sql in saved_triggers:
+            connection.exec_driver_sql(trig_sql)
+    finally:
+        if fk_was_on:
+            connection.exec_driver_sql("PRAGMA foreign_keys = ON")
+
+
+def _rebuild_fee_adjustments_table(connection) -> None:
+    """Widen fee_adjustments.adjustment_type CHECK to include SCHOLARSHIP."""
+    adj_sql = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type='table' AND name='fee_adjustments'")
+    ).scalar_one_or_none()
+    if adj_sql and "'SCHOLARSHIP'" in adj_sql:
+        return
+    saved_triggers = [
+        row[0]
+        for row in connection.execute(
+            text("SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name='fee_adjustments' AND sql IS NOT NULL")
+        ).all()
+    ]
+    connection.exec_driver_sql("""
+        CREATE TABLE fee_adjustments_new (
+            id INTEGER NOT NULL,
+            student_fee_assignment_id INTEGER NOT NULL,
+            monthly_fee_charge_id INTEGER,
+            adjustment_type VARCHAR(20) NOT NULL,
+            amount NUMERIC(12, 2) NOT NULL,
+            reason TEXT NOT NULL,
+            approved_by VARCHAR(80),
+            created_at DATETIME NOT NULL,
+            PRIMARY KEY (id),
+            CONSTRAINT ck_adjustment_amount CHECK (amount >= 0 AND amount <= 9999999999.99),
+            CONSTRAINT ck_adjustment_type CHECK (adjustment_type IN ('DISCOUNT','WAIVER','SCHOLARSHIP','CORRECTION')),
+            FOREIGN KEY(student_fee_assignment_id) REFERENCES student_fee_assignments (id),
+            FOREIGN KEY(monthly_fee_charge_id) REFERENCES monthly_fee_charges (id)
+        )
+    """)
+    connection.exec_driver_sql(
+        "INSERT INTO fee_adjustments_new (id, student_fee_assignment_id, monthly_fee_charge_id, "
+        "adjustment_type, amount, reason, approved_by, created_at) "
+        "SELECT id, student_fee_assignment_id, monthly_fee_charge_id, "
+        "adjustment_type, amount, reason, approved_by, created_at FROM fee_adjustments"
+    )
+    connection.exec_driver_sql("DROP TABLE fee_adjustments")
+    connection.exec_driver_sql("ALTER TABLE fee_adjustments_new RENAME TO fee_adjustments")
+    connection.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS ix_adjustments_assignment ON fee_adjustments(student_fee_assignment_id)"
+    )
+    for trig_sql in saved_triggers:
+        connection.exec_driver_sql(trig_sql)
+
+
+def _migration_13_complete_fees_and_finance(connection) -> None:
+    """Phase 3: payment account_id + ref uniqueness, SCHOLARSHIP adjustment type, APPROVED period status."""
+    _add_columns(connection, "payments", {
+        "account_id": "INTEGER REFERENCES financial_accounts(account_id) ON DELETE RESTRICT",
+    })
+    connection.exec_driver_sql(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_method_reference "
+        "ON payments(payment_method, reference_no) "
+        "WHERE reference_no IS NOT NULL AND trim(reference_no) <> '' AND is_void = 0"
+    )
+    _rebuild_financial_periods_table(connection)
+    _rebuild_fee_adjustments_table(connection)
+
+
 MIGRATIONS = {
     1: _migration_1_initial_metadata,
     2: _migration_2_teacher_commission,
@@ -434,6 +549,7 @@ MIGRATIONS = {
     10: _migration_10_student_leaves,
     11: _migration_11_security_and_backup_hardening,
     12: _migration_12_teacher_payroll_hardening,
+    13: _migration_13_complete_fees_and_finance,
 }
 
 
@@ -447,23 +563,34 @@ def upgrade_database(engine: Engine, target_version: int = CURRENT_SCHEMA_VERSIO
 
     if target_version < 0 or target_version > CURRENT_SCHEMA_VERSION:
         raise ValueError("Unsupported schema migration target.")
-    with engine.begin() as connection:
-        connection.execute(text(
-            "CREATE TABLE IF NOT EXISTS schema_migration_versions ("
-            "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
-        ))
-        current = connection.execute(text(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_migration_versions"
-        )).scalar_one()
-        if current > CURRENT_SCHEMA_VERSION:
-            raise RuntimeError("Database schema is newer than this application.")
-        for version in range(current + 1, target_version + 1):
-            migration = MIGRATIONS.get(version)
-            if migration is None:
-                raise RuntimeError(f"Missing schema migration {version}.")
-            migration(connection)
-            connection.execute(
-                text("INSERT INTO schema_migration_versions(version, applied_at) VALUES (:v, :at)"),
-                {"v": version, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
-            )
-        return max(target_version, current)
+    with engine.connect() as raw_conn:
+        fk_was_on = raw_conn.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+        # SQLite ignores PRAGMA foreign_keys=OFF inside an active transaction, so set it with autobegin committed.
+        raw_conn.commit()
+        if fk_was_on:
+            raw_conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
+            raw_conn.commit()
+        try:
+            with raw_conn.begin():
+                raw_conn.execute(text(
+                    "CREATE TABLE IF NOT EXISTS schema_migration_versions ("
+                    "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+                ))
+                current = raw_conn.execute(text(
+                    "SELECT COALESCE(MAX(version), 0) FROM schema_migration_versions"
+                )).scalar_one()
+                if current > CURRENT_SCHEMA_VERSION:
+                    raise RuntimeError("Database schema is newer than this application.")
+                for version in range(current + 1, target_version + 1):
+                    migration = MIGRATIONS.get(version)
+                    if migration is None:
+                        raise RuntimeError(f"Missing schema migration {version}.")
+                    migration(raw_conn)
+                    raw_conn.execute(
+                        text("INSERT INTO schema_migration_versions(version, applied_at) VALUES (:v, :at)"),
+                        {"v": version, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
+                    )
+                return max(target_version, current)
+        finally:
+            if fk_was_on:
+                raw_conn.exec_driver_sql("PRAGMA foreign_keys = ON")

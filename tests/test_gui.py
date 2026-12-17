@@ -370,12 +370,13 @@ def test_teacher_windows_open_register_and_retranslate(qapp, gui_modules):
     assert window.teacher_registration_window.table.rowCount() == 1
     assert window.teacher_attendance_window.teacher_filter.count() == 2  # All + one teacher
     assert window.teacher_salary_window.teacher_combo.count() == 2
-    assert window.teacher_reports_window.report_combo.count() == 12
-    # Profile loads every tab for the selected teacher.
+    assert window.teacher_reports_window.report_combo.count() == 15
+    # Profile loads every tab for the selected teacher (including Schedule).
     profile = window.teacher_profile_window
     profile.teacher_id = teacher_id
     profile.refresh()
     assert profile.assign_table.rowCount() == 1
+    assert profile.schedule_table.rowCount() == 0
     assert profile.rate_table.rowCount() == 1
     assert profile.qual_table.rowCount() == 0
     # A report runs and reports its row count.

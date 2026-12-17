@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import certificate_service, i18n, theme
+from app import certificate_service, i18n
 from app.database import SessionLocal
 from app.models import Enrollment, Student
 
@@ -34,7 +34,6 @@ class CertificateWindow(QWidget):
         self.setWindowTitle(i18n.t("Certificate management"))
         self.resize(1080, 620)
         self._build()
-        theme.apply_window_theme(self)
         self._load_enrollments()
         self.refresh()
 

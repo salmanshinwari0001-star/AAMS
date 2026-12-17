@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import course_service, i18n, theme
+from app import course_service, i18n
 from app.academic_models import ClassOffering
 from app.database import SessionLocal
 from app.models import Student
@@ -35,7 +35,6 @@ class EnrollmentWindow(QWidget):
         self.setWindowTitle(i18n.t("Enrollment management"))
         self.resize(1100, 660)
         self._build()
-        theme.apply_window_theme(self)
         self._load_combos()
         self.refresh()
 

@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import i18n, qr_service, qr_utils, theme
+from app import i18n, qr_service, qr_utils
 from app.database import SessionLocal
 from app.models import Student
 
@@ -29,7 +29,6 @@ class QrCardWindow(QWidget):
         self.setWindowTitle(i18n.t("QR student card"))
         self.resize(720, 560)
         self._build()
-        theme.apply_window_theme(self)
         self._load_students()
 
     def _build(self) -> None:

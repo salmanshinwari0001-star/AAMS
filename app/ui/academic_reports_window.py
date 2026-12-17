@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import academic_reports, i18n, theme
+from app import academic_reports, i18n
 from app.database import SessionLocal
 from app.models import Student
 
@@ -32,7 +32,6 @@ class AcademicReportsWindow(QWidget):
         self.resize(1120, 660)
         self._current_report: dict | None = None
         self._build()
-        theme.apply_window_theme(self)
         self._load_students()
         self.run_report()
 

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import exam_service, i18n, theme
+from app import exam_service, i18n
 from app.academic_models import ClassOffering
 from app.database import SessionLocal
 from app.models import Enrollment, Student
@@ -34,7 +34,6 @@ class ExamWindow(QWidget):
         self.setWindowTitle(i18n.t("Exams and grading"))
         self.resize(1120, 680)
         self._build()
-        theme.apply_window_theme(self)
         self._reload_combos()
         self.refresh_exams()
 

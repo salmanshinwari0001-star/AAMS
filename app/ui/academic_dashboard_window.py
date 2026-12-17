@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import course_service, i18n, theme
+from app import course_service, i18n
 
 METRIC_SPECS = (
     ("active_students", "Active students"),
@@ -41,7 +41,6 @@ class AcademicDashboardWindow(QWidget):
         self._openers = openers or {}
         self._cards: dict[str, tuple[QLabel, QLabel]] = {}
         self._build()
-        theme.apply_window_theme(self)
         self.refresh()
 
     def _build(self) -> None:

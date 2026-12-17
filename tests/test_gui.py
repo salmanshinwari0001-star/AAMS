@@ -38,12 +38,18 @@ def gui_modules(monkeypatch):
     """
     from app import administrator_service, finance_service
     from app.ui import (
+        academic_dashboard_window,
+        academic_reports_window,
+        certificate_window,
+        enrollment_window,
+        exam_window,
         fee_window,
         finance_transactions_window,
         finance_window,
         main_window,
         monthly_close_window,
         program_course_window,
+        qr_card_window,
         relations_window,
         student_attendance_window,
         teacher_assignment_window,
@@ -55,9 +61,11 @@ def gui_modules(monkeypatch):
     )
 
     factory = finance_service.SessionLocal
-    for module in (fee_window, finance_window, finance_transactions_window, main_window,
-                   monthly_close_window, program_course_window, relations_window,
-                   student_attendance_window, administrator_service,
+    for module in (academic_dashboard_window, academic_reports_window, certificate_window,
+                   enrollment_window, exam_window, fee_window, finance_window,
+                   finance_transactions_window, main_window, monthly_close_window, qr_card_window,
+                   program_course_window, relations_window, student_attendance_window,
+                   administrator_service,
                    teacher_assignment_window, teacher_attendance_window,
                    teacher_profile_window, teacher_registration_window,
                    teacher_reports_window, teacher_salary_window):
@@ -536,3 +544,43 @@ def test_ai_assistant_window_navigation_and_retranslation(qapp, gui_modules):
     ai_win.close()
     window.close()
 
+
+def test_phase4_academic_windows_open_and_retranslate(qapp, gui_modules):
+    """All Phase 4 child screens initialize against the isolated DB and follow language changes."""
+    from app import i18n
+
+    i18n.set_language("en")
+    window = gui_modules["main_window"].MainWindow()
+    window.show()
+    for opener in (
+        "open_academic_dashboard",
+        "open_enrollments",
+        "open_exams",
+        "open_certificates",
+        "open_qr_cards",
+        "open_academic_reports",
+    ):
+        getattr(window, opener)()
+    qapp.processEvents()
+
+    children = (
+        (window.academic_dashboard_window, "Academic dashboard"),
+        (window.enrollment_window, "Enrollment management"),
+        (window.exam_window, "Exams and grading"),
+        (window.certificate_window, "Certificate management"),
+        (window.qr_card_window, "QR student card"),
+        (window.academic_reports_window, "Academic reports"),
+    )
+    for child, key in children:
+        assert child.windowTitle() == i18n.t(key)
+
+    for language in ("ps", "fa"):
+        window.switch_language(language)
+        qapp.processEvents()
+        for child, key in children:
+            assert child.windowTitle() == i18n.t(key)
+
+    window.switch_language("en")
+    for child, _key in children:
+        child.close()
+    window.close()

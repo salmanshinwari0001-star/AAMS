@@ -421,7 +421,9 @@ def _paid_total(db, salary_id: int) -> int:
 
 def approve_salary(salary_id: int, admin_id: int, actor: str | None = None) -> None:
     from app.academic_models import Administrator
+    from app.administrator_service import verify_legacy_admin_call
 
+    verify_legacy_admin_call(admin_id, action="APPROVE_SALARY_DENIED")
     with SessionLocal.begin() as db:
         salary = db.get(TeacherSalary, salary_id)
         if not salary:
@@ -436,6 +438,21 @@ def approve_salary(salary_id: int, admin_id: int, actor: str | None = None) -> N
         salary.approved_at = _now()
         _audit(db, "APPROVE_TEACHER_SALARY", "teacher_salaries", salary_id, actor,
                f"period={period.period_id}; net={salary.net_salary_minor} pul")
+
+
+def approve_salary_authorized(
+    salary_id: int,
+    *,
+    username: str | None = None,
+    password: str | None = None,
+) -> None:
+    """Authenticate administrator session/credentials, then approve a draft salary."""
+    from app.administrator_service import require_authenticated_session
+
+    admin = require_authenticated_session(
+        action="APPROVE_SALARY_DENIED", username=username, password=password
+    )
+    approve_salary(salary_id, admin.admin_id, actor=admin.username)
 
 
 def void_salary(salary_id: int, reason: str, actor: str | None = None) -> None:
@@ -509,7 +526,9 @@ def _recalculate_net(db, salary: TeacherSalary) -> None:
 def decide_salary_adjustment(adjustment_id: int, decision: str, admin_id: int,
                              actor: str | None = None) -> None:
     from app.academic_models import Administrator
+    from app.administrator_service import verify_legacy_admin_call
 
+    verify_legacy_admin_call(admin_id, action="DECIDE_ADJUSTMENT_DENIED")
     decision = (decision or "").upper()
     if decision not in {"APPROVED", "REJECTED"}:
         raise PayrollError("Decision must be APPROVED or REJECTED.")

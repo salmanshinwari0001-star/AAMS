@@ -25,6 +25,8 @@ class Administrator(Base):
         CheckConstraint("failed_attempts >= 0", name="ck_admin_failed_attempts"),
         CheckConstraint("length(trim(username)) > 0", name="ck_admin_username"),
         CheckConstraint("length(password_hash) >= 20", name="ck_admin_password_hash"),
+        CheckConstraint("is_active IN (0,1)", name="ck_admin_is_active"),
+        CheckConstraint("session_timeout_minutes BETWEEN 1 AND 240", name="ck_admin_session_timeout"),
     )
     admin_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
@@ -33,6 +35,34 @@ class Administrator(Base):
     password_changed_at: Mapped[str] = mapped_column(String, nullable=False)
     failed_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     locked_until: Mapped[str | None] = mapped_column(String)
+    is_active: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    last_login_at: Mapped[str | None] = mapped_column(String)
+    session_timeout_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=15, server_default="15")
+
+
+class BackupRecord(Base):
+    __tablename__ = "backup_history"
+    __table_args__ = (
+        CheckConstraint("action IN ('BACKUP','RESTORE')", name="ck_backup_history_action"),
+        CheckConstraint("status IN ('SUCCESS','FAILED','ROLLED_BACK')", name="ck_backup_history_status"),
+        CheckConstraint("size_bytes >= 0", name="ck_backup_history_size"),
+        CheckConstraint("file_count >= 0", name="ck_backup_history_files"),
+        Index("ix_backup_history_created", "created_at"),
+    )
+    backup_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    archive_path: Mapped[str] = mapped_column(Text, nullable=False)
+    archive_sha256: Mapped[str | None] = mapped_column(String(64))
+    schema_version: Mapped[int | None] = mapped_column(Integer)
+    app_version: Mapped[str | None] = mapped_column(String(32))
+    file_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+    administrator_id: Mapped[int | None] = mapped_column(
+        ForeignKey("administrator_accounts.admin_id", ondelete="RESTRICT")
+    )
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
 
 
 class Teacher(Base):

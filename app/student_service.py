@@ -31,7 +31,12 @@ def _clean(values):
         message = errors[0]["msg"] if errors else str(exc)
         raise ValidationError(message) from exc
 def save_student(values, student_id=None):
+    from app.administrator_service import current_session
+
     data = _clean(values); now = _now()
+    session = current_session()
+    actor = session.username if session else None
+    admin_id = session.admin_id if session else None
     try:
         with SessionLocal.begin() as db:
             if student_id:
@@ -44,16 +49,57 @@ def save_student(values, student_id=None):
                 obj = Student(student_code=next_code(), **data, status="Active", created_at=now, updated_at=now)
                 db.add(obj); db.flush(); action = "CREATE"
             db.flush()
-            db.add(AuditLog(student_id=obj.student_id, action=action, changed_fields=", ".join(data), action_date=now))
+            db.add(AuditLog(
+                student_id=obj.student_id,
+                administrator_id=admin_id,
+                action=action,
+                action_type=f"{action}_STUDENT",
+                entity_type="students",
+                entity_id=str(obj.student_id),
+                changed_fields=", ".join(data),
+                description=f"{action.title()} student {obj.student_code} ({len(data)} field(s))",
+                result="SUCCESS",
+                source_module="student_service",
+                actor=actor,
+                action_date=now,
+            ))
             db.flush(); return obj.student_id, obj.student_code
     except IntegrityError as exc: raise ValidationError("The record conflicts with a database constraint.") from exc
 def deactivate_student(student_id):
+    from app.administrator_service import (
+        current_session,
+        is_session_enforcement_enabled,
+        require_authenticated_session,
+    )
+
+    actor = None
+    admin_id = None
+    if is_session_enforcement_enabled():
+        identity = require_authenticated_session(action="DEACTIVATE_STUDENT_DENIED")
+        actor, admin_id = identity.username, identity.admin_id
+    else:
+        session = current_session()
+        if session is not None:
+            actor, admin_id = session.username, session.admin_id
     now = _now()
     with SessionLocal.begin() as db:
         obj=db.get(Student,student_id)
         if obj is None: raise ValidationError("Student not found.")
         obj.status="Inactive"; obj.updated_at=now
-        db.add(AuditLog(student_id=student_id,action="DEACTIVATE",changed_fields="status",action_date=now))
+        db.add(AuditLog(
+            student_id=student_id,
+            administrator_id=admin_id,
+            action="DEACTIVATE",
+            action_type="DEACTIVATE_STUDENT",
+            entity_type="students",
+            entity_id=str(student_id),
+            changed_fields="status",
+            description=f"Deactivated student {obj.student_code}",
+            result="SUCCESS",
+            source_module="student_service",
+            actor=actor,
+            action_date=now,
+        ))
 def search_students(query="", include_inactive=True):
     with SessionLocal() as db:
         stmt=select(Student)

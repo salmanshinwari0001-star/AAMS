@@ -122,6 +122,19 @@ python build_windows.py
 | تنظیمات او کیلي | Model settings → provider/model/key → Save / Test connection | `ai_config.json` او `ai_secrets.json` له Git بهر خوندي کېږي؛ کیلي نه ښکاري |
 | د خبرو تاریخچه | New chat → Chat history → Rename / Open / Delete | ټولې خبرې په `ai_assistant.db` کې ساتل کېږي |
 | غږیز مرستیال | Voice Assistant → Record/Import → Transcribe → Extract → Review → Confirm | هېڅ زده‌کوونکی یا مالي ثبت بې تایید نه ساتل کېږي |
-| ډیټابیس انوینټري | Database Manager → Refresh | یوازې د جدولونو نومونه، شمېر، سلامتیا، سکیما v9، انځورونه/غږونه او بیک‌اپ |
+| ډیټابیس انوینټري | Database Manager → Refresh | یوازې د جدولونو نومونه، شمېر، سلامتیا، سکیما v11، انځورونه/غږونه او بیک‌اپ |
 | خوندي نوی پیل | Safe Start Fresh → admin username/password + `START FRESH` | بیک‌اپ تاییدېږي، زوړ DB او میډیا خوندي پاتې کېږي، `active_database.json` تازه کېږي |
 | ژوندۍ ژباړه | AI کړکۍ کې پښتو / دري / English وټاکئ | ټولې تبې او پینلونه سمدستي ژباړل کېږي (RTL/LTR) |
+
+## ۱۰. د امنیت، پلټنې او خوندي بیک‌اپ/بېرته راوړنې ازموینه (Phase 1)
+
+| ازموینه | کړنه | تمه |
+|---|---|---|
+| لومړی ننوتل | `AMS.exe` پیل کړئ (بې admin) | د مدیر حساب جوړولو کړکۍ راځي؛ Cancel پروګرام بندوي (هېڅ bypass نشته) |
+| عادي ننوتل | غلط پټنوم → سم پټنوم | غلط ردېږي (۵ هڅې = ۱۵ دقیقې lock)؛ سم سره اصلي کړکۍ خلاصېږي |
+| قفل / وخت حد | Security settings → timeout کم کړئ / Lock بټن | کړکۍ قفلېږي او بیا LoginDialog غواړي |
+| پټنوم بدلول | Security settings → Change password | زوړ پټنوم نور کار نه کوي؛ نوی کار کوي |
+| Backup manager | Create backup → Verify backup | `data/ams.db`، `photos/`، `audio/`، `teachers/documents/` او `manifest.json` شامل (بې `ai_secrets.json`) |
+| Restore تایید | Restore backup → `RESTORE` + admin credentials | archive تاییدېږي، تاریخچه په `backup_history` کې ثبتېږي |
+| Audit log | اصلي کړکۍ → Audit log → فلټر / Export CSV | د ننوتلو، مالي تایید، بیک‌اپ/بېرته راوړنې او بندو هڅو ثبتونه بې پټنومه ښکاري |
+| د ویندوز اجازه | `%LOCALAPPDATA%\AdeebManagementSystem` properties → Security | یوازې اوسنی ویندوز کارن لاسرسی لري (BitLocker د ډیسک کوډ کولو لپاره سپارښتنه کېږي) |

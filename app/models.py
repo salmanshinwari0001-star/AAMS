@@ -130,11 +130,27 @@ class AIExtraction(Base):
 
 class AuditLog(Base):
     __tablename__ = "student_audit_logs"
-    __table_args__ = (Index("ix_audit_student_date", "student_id", "action_date"),)
+    __table_args__ = (
+        Index("ix_audit_student_date", "student_id", "action_date"),
+        Index("ix_audit_admin_date", "administrator_id", "action_date"),
+        Index("ix_audit_action_type", "action_type"),
+        Index("ix_audit_entity", "entity_type", "entity_id"),
+    )
     log_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     student_id: Mapped[int | None] = mapped_column(ForeignKey("students.student_id"))
+    administrator_id: Mapped[int | None] = mapped_column(
+        ForeignKey("administrator_accounts.admin_id", ondelete="RESTRICT")
+    )
     action: Mapped[str] = mapped_column(String, nullable=False)
+    action_type: Mapped[str | None] = mapped_column(String(80))
+    entity_type: Mapped[str | None] = mapped_column(String(80))
+    entity_id: Mapped[str | None] = mapped_column(String(64))
     changed_fields: Mapped[str | None] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[str | None] = mapped_column(String(20))
+    source_module: Mapped[str | None] = mapped_column(String(80))
+    correlation_id: Mapped[str | None] = mapped_column(String(64))
     action_date: Mapped[str] = mapped_column(String, nullable=False)
     actor: Mapped[str | None] = mapped_column(String)
 

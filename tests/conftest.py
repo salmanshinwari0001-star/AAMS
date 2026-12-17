@@ -31,6 +31,8 @@ def isolated_database(monkeypatch, tmp_path):
     from app import (
         administrator_service,
         attendance_policy_service,
+        audit_service,
+        backup_service,
         course_service,
         database,
         fee_assignment_service,
@@ -48,7 +50,12 @@ def isolated_database(monkeypatch, tmp_path):
     monkeypatch.setattr(database, "SessionLocal", factory)
     monkeypatch.setattr(database, "DATA_DIR", tmp_path / "ams_data")
     monkeypatch.setattr(administrator_service, "SessionLocal", factory)
+    monkeypatch.setattr(audit_service, "SessionLocal", factory)
+    monkeypatch.setattr(backup_service, "SessionLocal", factory)
+    monkeypatch.setattr(backup_service, "DATA_DIR", tmp_path / "ams_data")
     monkeypatch.setattr(attendance_policy_service, "SessionLocal", factory)
+    administrator_service.reset_session_state()
+    administrator_service.set_session_enforcement(False)
     monkeypatch.setattr(photo_service,"SessionLocal",factory)
     monkeypatch.setattr(student_relations,"SessionLocal",factory)
     monkeypatch.setattr(student_attendance_service,"SessionLocal",factory)
@@ -64,5 +71,7 @@ def isolated_database(monkeypatch, tmp_path):
     monkeypatch.setattr(voice_service,"AUDIO_ROOT",(tmp_path / "ams_data" / "audio" / "sessions").resolve())
     conversation_service.set_ai_db_path(tmp_path / "ai_assistant.db")
     yield
+    administrator_service.reset_session_state()
+    administrator_service.set_session_enforcement(False)
     conversation_service.set_ai_db_path(None)
     engine.dispose()

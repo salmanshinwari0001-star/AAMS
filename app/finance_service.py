@@ -16,7 +16,11 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.academic_models import Administrator, Course
-from app.administrator_service import authenticate_administrator
+from app.administrator_service import (
+    authenticate_administrator,
+    require_authenticated_session,
+    verify_legacy_admin_call,
+)
 from app.database import SessionLocal
 from app.fee_models import Payment, PaymentAllocation
 from app.finance_models import (
@@ -325,6 +329,7 @@ def record_other_income(category: str, amount, received_at: str, account_id: int
 
 
 def approve_refund(refund_id: int, account_id: int, admin_id: int, paid_at: str, allocations: list[tuple[int, str]], actor: str | None = None) -> None:
+    verify_legacy_admin_call(admin_id, action="APPROVE_REFUND_DENIED")
     try: when = datetime.fromisoformat(paid_at)
     except ValueError as exc: raise FinanceError("Refund date must be ISO format.") from exc
     with SessionLocal.begin() as db:
@@ -358,6 +363,22 @@ def approve_refund(refund_id: int, account_id: int, admin_id: int, paid_at: str,
         _ensure_funds(db, account, when.isoformat(), refund.amount_minor)
         _movement(db, account_id, when.isoformat(), "OUT", refund.amount_minor, "REFUND", refund.refund_id)
         _audit(db, "APPROVE_AND_PAY_REFUND", "fee_refunds", refund_id, actor, refund.reason)
+
+def approve_refund_authorized(
+    refund_id: int,
+    account_id: int,
+    paid_at: str,
+    allocations: list[tuple[int, str]],
+    *,
+    username: str | None = None,
+    password: str | None = None,
+) -> None:
+    """Authenticate administrator session/credentials, then approve and pay a refund."""
+    admin = require_authenticated_session(
+        action="APPROVE_REFUND_DENIED", username=username, password=password
+    )
+    approve_refund(refund_id, account_id, admin.admin_id, paid_at, allocations, actor=admin.username)
+
 
 def calculate_teacher_salary(teacher_id: int, period_id: int, actor: str | None = None) -> int:
     """Calculate (or recalculate a draft) monthly teacher commission salary.
@@ -528,6 +549,7 @@ def close_financial_period(period_id: int, admin_id: int, actor: str | None = No
     A period reopened with administrator authorization gets a new generation
     snapshot (1, 2, ...) without altering earlier snapshots.
     """
+    verify_legacy_admin_call(admin_id, action="CLOSE_FINANCIAL_PERIOD_DENIED")
     with SessionLocal.begin() as db:
         period = _current_period(db, period_id)
         if period.status != "REVIEW":
@@ -711,6 +733,12 @@ def post_financial_correction(target_type: str, target_id: int, ledger: str, amo
     if username is not None or password is not None:
         admin = authenticate_administrator(username or "", password or "", action="POST_FINANCIAL_CORRECTION_FAILED")
         admin_id, actor = admin.admin_id, admin.username
+    else:
+        from app.administrator_service import is_session_enforcement_enabled
+
+        if is_session_enforcement_enabled():
+            admin = require_authenticated_session(action="POST_FINANCIAL_CORRECTION_DENIED")
+            admin_id, actor = admin.admin_id, admin.username
     with SessionLocal.begin() as db:
         posting_period = _open_posting_period(db, posted_on)
         original_amount, _source_date, closed_period_id = _target_original_amount(db, target_type, target_id, ledger)
@@ -964,6 +992,8 @@ def list_expenses(
 
 
 def approve_expense(expense_id: int, admin_id: int | None = None, actor: str | None = None) -> None:
+    if admin_id is not None:
+        verify_legacy_admin_call(admin_id, action="APPROVE_EXPENSE_DENIED")
     with SessionLocal.begin() as db:
         expense = db.get(Expense, expense_id)
         if not expense:

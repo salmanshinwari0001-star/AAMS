@@ -1,10 +1,9 @@
 """PySide6 student register with opt-in optional fields, photo avatars,
 three-language interface (Pashto / Dari / English) and light/dark themes."""
-import sqlite3
 import sys
 from typing import ClassVar
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -16,7 +15,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -29,9 +27,10 @@ from PySide6.QtWidgets import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import administrator_service as admins
 from app import i18n
 from app import theme as app_theme
-from app.backup_service import BackupError, create_backup, restore_backup
+from app.backup_service import recover_incomplete_restore
 from app.database import initialize_database
 from app.photo_service import (
     PhotoError,
@@ -54,6 +53,12 @@ from app.ui.finance_window import FinanceWindow
 from app.ui.monthly_close_window import MonthlyCloseWindow
 from app.ui.program_course_window import ProgramCourseWindow
 from app.ui.relations_window import RelationsWindow
+from app.ui.security_dialogs import (
+    AuditLogWindow,
+    BackupManagerWindow,
+    LoginDialog,
+    SecuritySettingsWindow,
+)
 from app.ui.student_attendance_window import StudentAttendanceWindow
 from app.ui.teacher_assignment_window import TeacherAssignmentWindow
 from app.ui.teacher_attendance_window import TeacherAttendanceWindow
@@ -272,6 +277,8 @@ class MainWindow(QMainWindow):
         ("Teacher reports", "open_teacher_reports"),
         ("AI Assistant", "open_ai_assistant"),
         ("Backup / restore", "backup_restore"),
+        ("Audit log", "open_audit_log"),
+        ("Security settings", "open_security_settings"),
     ]
     TABLE_HEADER_KEYS: ClassVar[list[str]] = [
         "Photo", "Code", "Name", "Father name", "Phone", "Admission date", "Status",
@@ -319,8 +326,17 @@ class MainWindow(QMainWindow):
         self.theme_button.setToolTip(i18n.t("Click to switch between light and dark theme"))
         self.theme_button.clicked.connect(self.toggle_theme)
         settings_bar.addWidget(self.theme_button)
+        self.lock_button = QPushButton()
+        self.lock_button.clicked.connect(self.lock_application)
+        settings_bar.addWidget(self.lock_button)
         settings_bar.addStretch(1)
         layout.addLayout(settings_bar)
+
+        self._lock_dialog_open = False
+        self._idle_timer = QTimer(self)
+        self._idle_timer.setInterval(15_000)
+        self._idle_timer.timeout.connect(self._check_idle_session)
+        self._idle_timer.start()
 
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in self.TABLE_HEADER_KEYS])
@@ -357,7 +373,8 @@ class MainWindow(QMainWindow):
                      "teacher_registration_window", "teacher_profile_window",
                      "teacher_assignment_window", "teacher_attendance_window",
                      "teacher_salary_window", "teacher_reports_window",
-                     "ai_main_window"):
+                     "ai_main_window", "backup_manager_window",
+                     "audit_log_window", "security_settings_window"):
             window = getattr(self, attr, None)
             if window is not None and hasattr(window, "retranslate"):
                 window.retranslate()
@@ -384,6 +401,7 @@ class MainWindow(QMainWindow):
             f"{i18n.t('Theme')}: {i18n.t(app_theme.theme_name())}"
         )
         self.theme_button.setToolTip(i18n.t("Click to switch between light and dark theme"))
+        self.lock_button.setText(i18n.t("Lock / sign out"))
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in self.TABLE_HEADER_KEYS])
         self.refresh()
 
@@ -476,45 +494,44 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, i18n.t("Cannot deactivate"), str(exc))
 
     def backup_restore(self):
-        create_label = i18n.t("Create backup")
-        restore_label = i18n.t("Restore backup")
-        action, ok = QInputDialog.getItem(
-            self, i18n.t("Backup / restore"), i18n.t("Choose action"),
-            [create_label, restore_label], 0, False
-        )
-        if not ok:
+        self.backup_manager_window = BackupManagerWindow(self)
+        self.backup_manager_window.show()
+
+    def open_audit_log(self):
+        self.audit_log_window = AuditLogWindow(self)
+        self.audit_log_window.show()
+
+    def open_security_settings(self):
+        self.security_settings_window = SecuritySettingsWindow(self, on_lock=self.lock_application)
+        self.security_settings_window.show()
+
+    def lock_application(self):
+        admins.lock_session(reason="manual_lock")
+        self._prompt_relogin()
+
+    def _check_idle_session(self):
+        if admins.is_session_enforcement_enabled() and not admins.is_authenticated():
+            self._prompt_relogin()
+
+    def _prompt_relogin(self):
+        if self._lock_dialog_open:
             return
-        if action == create_label:
-            path, _ = QFileDialog.getSaveFileName(
-                self, i18n.t("Save AMS backup"), "ams-backup.zip", "ZIP archive (*.zip)"
-            )
-            if not path:
+        self._lock_dialog_open = True
+        self.setEnabled(False)
+        try:
+            dialog = LoginDialog(self, setup_mode=not admins.has_administrator())
+            if not dialog.exec():
+                admins.logout()
+                QApplication.quit()
                 return
-            try:
-                create_backup(path)
-                QMessageBox.information(
-                    self, i18n.t("Backup complete"),
-                    i18n.t("Saved backup to {path}").format(path=path),
-                )
-            except (BackupError, OSError, sqlite3.Error) as exc:
-                QMessageBox.warning(self, i18n.t("Backup failed"), str(exc))
-        else:
-            path, _ = QFileDialog.getOpenFileName(
-                self, i18n.t("Choose AMS backup"), "", "ZIP archive (*.zip)"
-            )
-            if not path:
-                return
-            question = i18n.t("This replaces the local database and photo/audio files. Continue?")
-            if QMessageBox.question(self, i18n.t("Restore backup"), question) != QMessageBox.Yes:
-                return
-            try:
-                restore_backup(path)
-                QMessageBox.information(
-                    self, i18n.t("Restore complete"),
-                    i18n.t("Restart AMS to use the restored data."),
-                )
-            except (BackupError, OSError, sqlite3.Error) as exc:
-                QMessageBox.warning(self, i18n.t("Restore failed"), str(exc))
+            self.setEnabled(True)
+        finally:
+            self._lock_dialog_open = False
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.MouseButtonPress, QEvent.KeyPress):
+            admins.touch_session()
+        return super().eventFilter(obj, event)
 
     def open_relations(self):
         self.relations_window = RelationsWindow(self)
@@ -583,6 +600,20 @@ def run():
     i18n.set_language(i18n.load_language())
     i18n.apply_language(app)
     app_theme.apply_theme(app, app_theme.load_theme())
+    recovery = recover_incomplete_restore()
+    if recovery.get("recovered"):
+        QMessageBox.warning(
+            None,
+            i18n.t("Restore recovery"),
+            i18n.t("An interrupted restore was detected and rolled back safely."),
+        )
+    admins.set_session_enforcement(True)
+    login = LoginDialog(setup_mode=not admins.has_administrator())
+    if not login.exec():
+        sys.exit(0)
     window = MainWindow()
+    app.installEventFilter(window)
     window.show()
-    sys.exit(app.exec())
+    exit_code = app.exec()
+    admins.logout()
+    sys.exit(exit_code)

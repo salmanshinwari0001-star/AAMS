@@ -10,7 +10,7 @@ from sqlalchemy import Engine, text
 
 from app.database import Base
 
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 11
 
 
 def _migration_1_initial_metadata(connection) -> None:
@@ -370,6 +370,39 @@ def _migration_10_student_leaves(connection) -> None:
     Base.metadata.create_all(connection, tables=[Base.metadata.tables["student_leaves"]])
 
 
+def _migration_11_security_and_backup_hardening(connection) -> None:
+    """Add administrator session metadata, structured audit columns and backup_history."""
+    import app.academic_models
+    import app.models  # noqa: F401
+
+    _add_columns(connection, "administrator_accounts", {
+        "is_active": "INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1))",
+        "last_login_at": "TEXT",
+        "session_timeout_minutes": "INTEGER NOT NULL DEFAULT 15 CHECK (session_timeout_minutes BETWEEN 1 AND 240)",
+    })
+    _add_columns(connection, "student_audit_logs", {
+        "administrator_id": "INTEGER REFERENCES administrator_accounts(admin_id) ON DELETE RESTRICT",
+        "action_type": "VARCHAR(80)",
+        "entity_type": "VARCHAR(80)",
+        "entity_id": "VARCHAR(64)",
+        "description": "TEXT",
+        "reason": "TEXT",
+        "result": "VARCHAR(20)",
+        "source_module": "VARCHAR(80)",
+        "correlation_id": "VARCHAR(64)",
+    })
+    connection.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS ix_audit_admin_date ON student_audit_logs(administrator_id, action_date)"
+    )
+    connection.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS ix_audit_action_type ON student_audit_logs(action_type)"
+    )
+    connection.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS ix_audit_entity ON student_audit_logs(entity_type, entity_id)"
+    )
+    Base.metadata.create_all(connection, tables=[Base.metadata.tables["backup_history"]])
+
+
 MIGRATIONS = {
     1: _migration_1_initial_metadata,
     2: _migration_2_teacher_commission,
@@ -381,6 +414,7 @@ MIGRATIONS = {
     8: _migration_8_app_settings,
     9: _migration_9_teacher_management,
     10: _migration_10_student_leaves,
+    11: _migration_11_security_and_backup_hardening,
 }
 
 

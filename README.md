@@ -133,7 +133,15 @@ native Python/PySide6 desktop application — no browser UI, JavaScript, Node.js
   `DATA_DIR/ai_config.json`; optional provider API keys live in `DATA_DIR/ai_secrets.json`
   (`0600` permissions on POSIX) with environment variables taking precedence (`AMS_AI_API_KEY`,
   `OPENAI_API_KEY`, `HF_TOKEN`). Conversations, approvals, voice logs, and activity live in a
-  dedicated `DATA_DIR/ai_assistant.db` so AAMS core schema remains at **v9**.
+  dedicated `DATA_DIR/ai_assistant.db`. Core AAMS schema is **v11**.
+
+## Security, backup & recovery (Phase 1, schema v11)
+
+- **Single local administrator login**: `main.py` requires `LoginDialog` before opening `MainWindow` (first-time setup creates the account, minimum 8 characters). Passwords use PBKDF2-HMAC-SHA256 (`200,000` iterations), 5-attempt/15-minute lockout, in-memory sessions with configurable idle timeout, manual lock/sign out, and password change.
+- **Service-layer authorization**: `*_authorized` functions always verify an active session or valid credentials; `set_session_enforcement(True)` (enabled in the desktop app) also guards legacy sensitive service calls (refund approval, salary approval, adjustments, monthly closing/reopening, expenses, corrections, student deactivation, backup/restore, security settings).
+- **Structured append-only audit log** (`student_audit_logs`, schema v11): viewable & filterable via **Audit log** with secret redaction and formula-safe CSV export. Protected by SQLite `BEFORE UPDATE` / `BEFORE DELETE` immutability triggers.
+- **Complete backup & staged restore** (**Backup / restore**): snapshots SQLite via `Connection.backup()` plus `photos/`, `audio/`, `teachers/documents/`, and non-secret metadata (`ai_config.json`, `ai_assistant.db`), excluding `ai_secrets.json`. Includes `manifest.json` v1 with SHA-256 hashes, zip-bomb/symlink/path-traversal checks, `backup_history` tracking, staged restore with recovery journal, automatic DB+media rollback on failure, and startup crash recovery.
+- Local databases and backups are intentionally **unencrypted** (no hardcoded keys). See [`docs/SECURITY.md`](docs/SECURITY.md), [`docs/BACKUP_RECOVERY.md`](docs/BACKUP_RECOVERY.md), and [`docs/SECURITY_AUDIT_PHASE1.md`](docs/SECURITY_AUDIT_PHASE1.md) for encryption evaluation, key-storage risks, and Windows NTFS/BitLocker guidance.
 
 ## Tests and verification
 

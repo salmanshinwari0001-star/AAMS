@@ -396,3 +396,7 @@ def initialize_database() -> None:
         for statement in _TRIGGERS:
             conn.exec_driver_sql(statement)
         install_financial_guards(conn)
+    from app.security_utils import restrict_dir_permissions, restrict_file_permissions
+
+    restrict_dir_permissions(DATA_DIR)
+    restrict_file_permissions(DB_PATH)

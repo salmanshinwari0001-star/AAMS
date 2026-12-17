@@ -10,7 +10,7 @@ from sqlalchemy import Engine, text
 
 from app.database import Base
 
-CURRENT_SCHEMA_VERSION = 13
+CURRENT_SCHEMA_VERSION = 14
 
 
 def _migration_1_initial_metadata(connection) -> None:
@@ -536,6 +536,124 @@ def _migration_13_complete_fees_and_finance(connection) -> None:
     _rebuild_fee_adjustments_table(connection)
 
 
+def _rebuild_student_enrollments_table(connection) -> None:
+    """Rebuild student_enrollments to widen status CHECK ('Transferred') and add academic_year/transfer cols."""
+    cols = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(student_enrollments)")}
+    if {"academic_year_id", "transferred_from_enrollment_id", "notes", "updated_at"} <= cols:
+        sql = connection.execute(text(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='student_enrollments'"
+        )).scalar_one_or_none() or ""
+        if "Transferred" in sql:
+            return
+    saved_triggers = [
+        row[0] for row in connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name='student_enrollments' AND sql IS NOT NULL"
+        ).all()
+    ]
+    connection.exec_driver_sql("DROP TABLE IF EXISTS student_enrollments_new")
+    connection.exec_driver_sql("""
+        CREATE TABLE student_enrollments_new (
+            enrollment_id INTEGER NOT NULL PRIMARY KEY,
+            student_id INTEGER NOT NULL,
+            program_id INTEGER NOT NULL,
+            class_id INTEGER,
+            academic_year_id INTEGER,
+            transferred_from_enrollment_id INTEGER,
+            start_date VARCHAR NOT NULL,
+            end_date VARCHAR,
+            enrollment_status VARCHAR NOT NULL DEFAULT 'Active',
+            notes TEXT,
+            created_at VARCHAR NOT NULL,
+            updated_at VARCHAR,
+            CONSTRAINT ck_enrollment_status CHECK (enrollment_status IN ('Active','Completed','Withdrawn','Transferred')),
+            CONSTRAINT ck_enrollment_dates CHECK (end_date IS NULL OR end_date >= start_date),
+            FOREIGN KEY(student_id) REFERENCES students (student_id),
+            FOREIGN KEY(program_id) REFERENCES programs (program_id),
+            FOREIGN KEY(class_id) REFERENCES class_offerings (class_id) ON DELETE RESTRICT,
+            FOREIGN KEY(academic_year_id) REFERENCES academic_years (id) ON DELETE RESTRICT,
+            FOREIGN KEY(transferred_from_enrollment_id) REFERENCES student_enrollments (enrollment_id) ON DELETE RESTRICT
+        )
+    """)
+    connection.exec_driver_sql(
+        "INSERT INTO student_enrollments_new "
+        "(enrollment_id, student_id, program_id, class_id, start_date, end_date, enrollment_status, created_at) "
+        "SELECT enrollment_id, student_id, program_id, class_id, start_date, end_date, enrollment_status, created_at "
+        "FROM student_enrollments"
+    )
+    connection.exec_driver_sql("DROP TABLE student_enrollments")
+    connection.exec_driver_sql("ALTER TABLE student_enrollments_new RENAME TO student_enrollments")
+    connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_enrollments_student ON student_enrollments(student_id)")
+    connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_enrollments_program ON student_enrollments(program_id)")
+    connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_enrollments_class ON student_enrollments(class_id)")
+    connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_enrollments_academic_year ON student_enrollments(academic_year_id)")
+    for trig_sql in saved_triggers:
+        connection.exec_driver_sql(trig_sql)
+
+
+def _rebuild_student_attendance_table(connection) -> None:
+    """Rebuild student_attendance to allow EXCUSED status, source ('MANUAL'|'QR'), and correction metadata."""
+    cols = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(student_attendance)")}
+    if {"source", "recorded_by_admin_id", "recorded_by", "correction_reason", "updated_at"} <= cols:
+        sql = connection.execute(text(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='student_attendance'"
+        )).scalar_one_or_none() or ""
+        if "EXCUSED" in sql:
+            return
+    saved_triggers = [
+        row[0] for row in connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name='student_attendance' AND sql IS NOT NULL"
+        ).all()
+    ]
+    connection.exec_driver_sql("DROP TABLE IF EXISTS student_attendance_new")
+    connection.exec_driver_sql("""
+        CREATE TABLE student_attendance_new (
+            attendance_id INTEGER NOT NULL PRIMARY KEY,
+            enrollment_id INTEGER NOT NULL,
+            attendance_date VARCHAR(10) NOT NULL,
+            status VARCHAR(24) NOT NULL,
+            remarks TEXT,
+            source VARCHAR(12) NOT NULL DEFAULT 'MANUAL',
+            recorded_by_admin_id INTEGER,
+            recorded_by VARCHAR(120),
+            correction_reason TEXT,
+            created_at VARCHAR NOT NULL,
+            updated_at VARCHAR,
+            CONSTRAINT ck_student_attendance_status CHECK (status IN ('PRESENT','ABSENT','LATE','EXCUSED','APPROVED_LEAVE','UNAPPROVED_ABSENCE')),
+            CONSTRAINT ck_student_attendance_source CHECK (source IN ('MANUAL','QR')),
+            CONSTRAINT uq_student_attendance_day UNIQUE (enrollment_id, attendance_date),
+            FOREIGN KEY(enrollment_id) REFERENCES student_enrollments (enrollment_id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+            FOREIGN KEY(recorded_by_admin_id) REFERENCES administrator_accounts (admin_id) ON DELETE RESTRICT
+        )
+    """)
+    connection.exec_driver_sql(
+        "INSERT INTO student_attendance_new "
+        "(attendance_id, enrollment_id, attendance_date, status, remarks, source, created_at) "
+        "SELECT attendance_id, enrollment_id, attendance_date, status, remarks, 'MANUAL', created_at "
+        "FROM student_attendance"
+    )
+    connection.exec_driver_sql("DROP TABLE student_attendance")
+    connection.exec_driver_sql("ALTER TABLE student_attendance_new RENAME TO student_attendance")
+    connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_student_attendance_date ON student_attendance(attendance_date)")
+    for trig_sql in saved_triggers:
+        connection.exec_driver_sql(trig_sql)
+
+
+def _migration_14_academic_exams_certificates_qr(connection) -> None:
+    """Phase 4: academic enrollment lifecycle, EXCUSED/QR attendance, exams, grading, certificates, QR tokens."""
+    import app.exam_models  # noqa: F401
+
+    _rebuild_student_enrollments_table(connection)
+    _rebuild_student_attendance_table(connection)
+    _add_columns(connection, "teacher_attendance", {
+        "offering_id": "INTEGER REFERENCES class_offerings(class_id) ON DELETE RESTRICT",
+        "recorded_by_admin_id": "INTEGER REFERENCES administrator_accounts(admin_id) ON DELETE RESTRICT",
+        "recorded_by": "VARCHAR(120)",
+        "correction_reason": "TEXT",
+        "updated_at": "VARCHAR",
+    })
+    Base.metadata.create_all(connection)
+
+
 MIGRATIONS = {
     1: _migration_1_initial_metadata,
     2: _migration_2_teacher_commission,
@@ -550,6 +668,7 @@ MIGRATIONS = {
     11: _migration_11_security_and_backup_hardening,
     12: _migration_12_teacher_payroll_hardening,
     13: _migration_13_complete_fees_and_finance,
+    14: _migration_14_academic_exams_certificates_qr,
 }
 
 
@@ -557,6 +676,7 @@ def upgrade_database(engine: Engine, target_version: int = CURRENT_SCHEMA_VERSIO
     # Register every model table before the initial schema migration, including
     # when callers use this migration API directly on a brand-new database.
     import app.academic_models
+    import app.exam_models
     import app.fee_models
     import app.finance_models
     import app.models  # noqa: F401

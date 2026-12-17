@@ -382,8 +382,8 @@ def test_migration_v10_to_v11_preserves_data_and_is_idempotent():
                 "VALUES (1, 'CREATE', 'first_name', '2026-01-01T00:00:00Z')"
             ))
 
-        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 13
-        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 13
+        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 14
+        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 14
 
         insp = inspect(engine)
         assert "backup_history" in insp.get_table_names()

@@ -387,7 +387,11 @@ class TeacherAssignment(Base):
 class StudentAttendance(Base):
     __tablename__ = "student_attendance"
     __table_args__ = (
-        CheckConstraint("status IN ('PRESENT','ABSENT','LATE','APPROVED_LEAVE','UNAPPROVED_ABSENCE')", name="ck_student_attendance_status"),
+        CheckConstraint(
+            "status IN ('PRESENT','ABSENT','LATE','EXCUSED','APPROVED_LEAVE','UNAPPROVED_ABSENCE')",
+            name="ck_student_attendance_status",
+        ),
+        CheckConstraint("source IN ('MANUAL','QR')", name="ck_student_attendance_source"),
         UniqueConstraint("enrollment_id", "attendance_date", name="uq_student_attendance_day"),
         Index("ix_student_attendance_date", "attendance_date"),
     )
@@ -396,7 +400,14 @@ class StudentAttendance(Base):
     attendance_date: Mapped[str] = mapped_column(String(10), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     remarks: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(String(12), nullable=False, default="MANUAL", server_default="MANUAL")
+    recorded_by_admin_id: Mapped[int | None] = mapped_column(
+        ForeignKey("administrator_accounts.admin_id", ondelete="RESTRICT")
+    )
+    recorded_by: Mapped[str | None] = mapped_column(String(120))
+    correction_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str | None] = mapped_column(String)
 
 
 class StudentLeave(Base):
@@ -435,10 +446,17 @@ class TeacherAttendance(Base):
     )
     attendance_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     teacher_id: Mapped[int] = mapped_column(ForeignKey("teachers.teacher_id", ondelete="RESTRICT", onupdate="RESTRICT"), nullable=False)
+    offering_id: Mapped[int | None] = mapped_column(ForeignKey("class_offerings.class_id", ondelete="RESTRICT"))
     attendance_date: Mapped[str] = mapped_column(String(10), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     remarks: Mapped[str | None] = mapped_column(Text)
+    recorded_by_admin_id: Mapped[int | None] = mapped_column(
+        ForeignKey("administrator_accounts.admin_id", ondelete="RESTRICT")
+    )
+    recorded_by: Mapped[str | None] = mapped_column(String(120))
+    correction_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str | None] = mapped_column(String)
 
 
 class AttendancePolicy(Base):

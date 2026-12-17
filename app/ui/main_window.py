@@ -45,13 +45,19 @@ from app.student_service import (
     save_student,
     search_students,
 )
+from app.ui.academic_dashboard_window import AcademicDashboardWindow
+from app.ui.academic_reports_window import AcademicReportsWindow
 from app.ui.ai.ai_main_window import AIMainWindow
 from app.ui.attendance_policy_window import AttendancePolicyWindow
+from app.ui.certificate_window import CertificateWindow
+from app.ui.enrollment_window import EnrollmentWindow
+from app.ui.exam_window import ExamWindow
 from app.ui.fee_window import FeeWindow
 from app.ui.finance_transactions_window import FinanceTransactionsWindow
 from app.ui.finance_window import FinanceWindow
 from app.ui.monthly_close_window import MonthlyCloseWindow
 from app.ui.program_course_window import ProgramCourseWindow
+from app.ui.qr_card_window import QrCardWindow
 from app.ui.relations_window import RelationsWindow
 from app.ui.security_dialogs import (
     AuditLogWindow,
@@ -261,9 +267,15 @@ class MainWindow(QMainWindow):
         ("Add student", "add_student"),
         ("Edit selected", "edit_student"),
         ("Deactivate", "deactivate"),
+        ("Academic dashboard", "open_academic_dashboard"),
         ("Guardians / courses", "open_relations"),
+        ("Enrollment management", "open_enrollments"),
         ("Student attendance", "open_student_attendance"),
         ("Attendance policies", "open_attendance_policies"),
+        ("Exams and grading", "open_exams"),
+        ("Certificate management", "open_certificates"),
+        ("QR student card", "open_qr_cards"),
+        ("Academic reports", "open_academic_reports"),
         ("Fee management", "open_fees"),
         ("Programs / Courses", "open_program_courses"),
         ("Center Financial Overview", "open_finance"),
@@ -305,17 +317,17 @@ class MainWindow(QMainWindow):
 
         actions_row1 = QHBoxLayout()
         actions_row2 = QHBoxLayout()
+        actions_row3 = QHBoxLayout()
         self.action_buttons = {}
-        split_at = 10
+        rows = (actions_row1, actions_row2, actions_row3)
         for index, (key, handler_name) in enumerate(self.ACTION_KEYS):
             button = QPushButton(i18n.t(key))
             button.clicked.connect(getattr(self, handler_name))
-            (actions_row1 if index < split_at else actions_row2).addWidget(button)
+            rows[min(index // 9, 2)].addWidget(button)
             self.action_buttons[key] = button
-        actions_row1.addStretch(1)
-        actions_row2.addStretch(1)
-        layout.addLayout(actions_row1)
-        layout.addLayout(actions_row2)
+        for r in rows:
+            r.addStretch(1)
+            layout.addLayout(r)
 
         settings_bar = QHBoxLayout()
         self.language_button = QPushButton()
@@ -368,6 +380,9 @@ class MainWindow(QMainWindow):
         self.retranslate()
         for attr in ("relations_window", "student_attendance_window", "attendance_policy_window",
                      "fee_window",
+                     "academic_dashboard_window", "enrollment_window",
+                     "exam_window", "certificate_window",
+                     "qr_card_window", "academic_reports_window",
                      "finance_window", "finance_transactions_window",
                      "program_course_window", "monthly_close_window",
                      "teacher_registration_window", "teacher_profile_window",
@@ -536,6 +551,40 @@ class MainWindow(QMainWindow):
     def open_relations(self):
         self.relations_window = RelationsWindow(self)
         self.relations_window.show()
+
+    def open_academic_dashboard(self):
+        self.academic_dashboard_window = AcademicDashboardWindow(
+            self,
+            openers={
+                "Enrollment management": self.open_enrollments,
+                "Student attendance": self.open_student_attendance,
+                "Exams and grading": self.open_exams,
+                "Certificate management": self.open_certificates,
+                "QR student card": self.open_qr_cards,
+                "Academic reports": self.open_academic_reports,
+            },
+        )
+        self.academic_dashboard_window.show()
+
+    def open_enrollments(self):
+        self.enrollment_window = EnrollmentWindow(self)
+        self.enrollment_window.show()
+
+    def open_exams(self):
+        self.exam_window = ExamWindow(self)
+        self.exam_window.show()
+
+    def open_certificates(self):
+        self.certificate_window = CertificateWindow(self)
+        self.certificate_window.show()
+
+    def open_qr_cards(self):
+        self.qr_card_window = QrCardWindow(self)
+        self.qr_card_window.show()
+
+    def open_academic_reports(self):
+        self.academic_reports_window = AcademicReportsWindow(self)
+        self.academic_reports_window.show()
 
     def open_student_attendance(self):
         self.student_attendance_window = StudentAttendanceWindow(self)

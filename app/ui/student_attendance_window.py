@@ -37,6 +37,7 @@ STATUS_LABELS = {
     "PRESENT": "Present",
     "ABSENT": "Absent",
     "LATE": "Late",
+    "EXCUSED": "Excused",
     "APPROVED_LEAVE": "Approved leave",
     "UNAPPROVED_ABSENCE": "Unapproved absence",
 }
@@ -957,9 +958,14 @@ class StudentAttendanceWindow(QDialog):
             lock_key=True,
         )
         if dialog.exec():
-            enrollment_id, day, status, remarks = dialog.values()
+            _enrollment_id, _day, status, remarks = dialog.values()
+            reason, ok = QInputDialog.getText(
+                self, i18n.t("Correction reason"), i18n.t("Reason (required):")
+            )
+            if not ok:
+                return
             try:
-                svc.record_student_attendance(enrollment_id, day, status, remarks=remarks)
+                svc.correct_student_attendance(att.attendance_id, status, reason, remarks=remarks)
                 self.refresh()
             except (svc.StudentAttendanceError, SQLAlchemyError, ValueError) as exc:
                 QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))

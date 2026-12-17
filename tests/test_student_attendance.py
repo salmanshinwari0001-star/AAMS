@@ -83,7 +83,7 @@ def test_student_attendance_validation_guards():
     with pytest.raises(sas.StudentAttendanceError, match="precede"):
         sas.record_student_attendance(ctx["enrollment_id"], "2026-03-09", "PRESENT")
     with pytest.raises(sas.StudentAttendanceError, match="valid attendance status"):
-        sas.record_student_attendance(ctx["enrollment_id"], "2026-03-10", "EXCUSED")
+        sas.record_student_attendance(ctx["enrollment_id"], "2026-03-10", "INVALID_STATUS")
     with pytest.raises(sas.StudentAttendanceError, match="YYYY-MM-DD"):
         sas.record_student_attendance(ctx["enrollment_id"], "10/03/2026", "PRESENT")
     with pytest.raises(sas.StudentAttendanceError, match="Enrollment not found"):

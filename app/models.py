@@ -94,15 +94,31 @@ class Program(Base):
 
 class Enrollment(Base):
     __tablename__ = "student_enrollments"
-    __table_args__ = (CheckConstraint("enrollment_status IN ('Active','Completed','Withdrawn')", name="ck_enrollment_status"), CheckConstraint("end_date IS NULL OR end_date >= start_date", name="ck_enrollment_dates"), Index("ix_enrollments_student", "student_id"), Index("ix_enrollments_program", "program_id"), Index("ix_enrollments_class", "class_id"))
+    __table_args__ = (
+        CheckConstraint(
+            "enrollment_status IN ('Active','Completed','Withdrawn','Transferred')",
+            name="ck_enrollment_status",
+        ),
+        CheckConstraint("end_date IS NULL OR end_date >= start_date", name="ck_enrollment_dates"),
+        Index("ix_enrollments_student", "student_id"),
+        Index("ix_enrollments_program", "program_id"),
+        Index("ix_enrollments_class", "class_id"),
+        Index("ix_enrollments_academic_year", "academic_year_id"),
+    )
     enrollment_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.student_id"), nullable=False)
     program_id: Mapped[int] = mapped_column(ForeignKey("programs.program_id"), nullable=False)
     class_id: Mapped[int | None] = mapped_column(ForeignKey("class_offerings.class_id", ondelete="RESTRICT"))
+    academic_year_id: Mapped[int | None] = mapped_column(ForeignKey("academic_years.id", ondelete="RESTRICT"))
+    transferred_from_enrollment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("student_enrollments.enrollment_id", ondelete="RESTRICT")
+    )
     start_date: Mapped[str] = mapped_column(String, nullable=False)
     end_date: Mapped[str | None] = mapped_column(String)
     enrollment_status: Mapped[str] = mapped_column(String, nullable=False, default="Active")
+    notes: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+    updated_at: Mapped[str | None] = mapped_column(String)
     student: Mapped[Student] = orm_relationship(back_populates="enrollments")
     program: Mapped[Program] = orm_relationship(back_populates="enrollments")
 

@@ -422,8 +422,8 @@ def test_migration_v12_to_v13_preserves_data_and_enforces_new_constraints():
                 "VALUES (1, 1, 'RCP-1', '2026-01-05T10:00:00', 100, 'BANK', 'REF-1', 0)"
             ))
 
-        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 13
-        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 13
+        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 14
+        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 14
         with engine.connect() as conn:
             assert conn.exec_driver_sql("PRAGMA foreign_key_check").all() == []
             p_cols = {c["name"] for c in inspect(conn).get_columns("payments")}

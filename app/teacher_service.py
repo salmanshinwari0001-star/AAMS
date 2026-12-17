@@ -833,21 +833,31 @@ def offering_rate_total(offering_id: int, on_date: str | None = None) -> int:
 
 # ---------------------------------------------------------------- attendance
 def record_attendance(teacher_id: int, attendance_date: str, status: str,
-                      remarks: str | None = None, actor: str | None = None) -> int:
+                      remarks: str | None = None, actor: str | None = None,
+                      *, offering_id: int | None = None) -> int:
     """Create or update the single attendance row for a teacher and date.
 
     Attendance is recorded independently and never changes commission or salary
-    figures automatically.
+    figures automatically (policy fines are preview-only unless approved manually
+    as an explicit salary adjustment, preventing duplicate deductions).
     """
+    from app.administrator_service import current_session
+
     day = _parse_date(attendance_date, "Attendance date").isoformat()
     status = (status or "").upper()
     if status not in ATTENDANCE_STATUSES:
         raise TeacherError("Choose a valid attendance status.")
     if day > _today():
         raise TeacherError("Attendance cannot be recorded for a future date.")
+    sess = current_session()
+    actor_name = (actor or (sess.username if sess else "Administrator")).strip() or "Administrator"
+    admin_id = sess.admin_id if sess else None
+    now = _now()
     with SessionLocal.begin() as db:
         if db.get(Teacher, teacher_id) is None:
             raise TeacherError("Teacher not found.")
+        if offering_id is not None and db.get(ClassOffering, offering_id) is None:
+            raise TeacherError("Class offering not found.")
         row = db.scalar(select(TeacherAttendance).where(
             TeacherAttendance.teacher_id == teacher_id,
             TeacherAttendance.attendance_date == day,
@@ -855,16 +865,83 @@ def record_attendance(teacher_id: int, attendance_date: str, status: str,
         if row:
             row.status = status
             row.remarks = (remarks or "").strip() or None
+            if offering_id is not None:
+                row.offering_id = offering_id
+            row.recorded_by = actor_name
+            row.recorded_by_admin_id = admin_id
+            row.updated_at = now
             action = "UPDATE_TEACHER_ATTENDANCE"
         else:
-            row = TeacherAttendance(teacher_id=teacher_id, attendance_date=day, status=status,
-                                    remarks=(remarks or "").strip() or None, created_at=_now())
+            row = TeacherAttendance(
+                teacher_id=teacher_id,
+                offering_id=offering_id,
+                attendance_date=day,
+                status=status,
+                remarks=(remarks or "").strip() or None,
+                recorded_by=actor_name,
+                recorded_by_admin_id=admin_id,
+                created_at=now,
+                updated_at=now,
+            )
             db.add(row)
             action = "RECORD_TEACHER_ATTENDANCE"
         db.flush()
-        _audit(db, action, "teacher_attendance", row.attendance_id, actor,
+        _audit(db, action, "teacher_attendance", row.attendance_id, actor_name,
                f"teacher={teacher_id}; {day}: {status}")
         return row.attendance_id
+
+
+def correct_teacher_attendance(
+    attendance_id: int,
+    new_status: str,
+    reason: str,
+    remarks: str | None = None,
+    actor: str | None = None,
+) -> int:
+    """Correct a teacher attendance row with mandatory reason and append-only history."""
+    from app.administrator_service import current_session
+    from app.exam_models import AttendanceCorrection
+
+    cleaned_reason = (reason or "").strip()
+    if not cleaned_reason:
+        raise TeacherError("A reason is required to correct teacher attendance.")
+    code = (new_status or "").strip().upper()
+    if code not in ATTENDANCE_STATUSES:
+        raise TeacherError("Choose a valid attendance status.")
+    sess = current_session()
+    actor_name = (actor or (sess.username if sess else "Administrator")).strip() or "Administrator"
+    admin_id = sess.admin_id if sess else None
+    with SessionLocal.begin() as db:
+        row = db.get(TeacherAttendance, attendance_id)
+        if row is None:
+            raise TeacherError("Teacher attendance record not found.")
+        old_status = row.status
+        old_remarks = row.remarks
+        new_remarks = old_remarks if remarks is None else ((remarks or "").strip() or None)
+        now = _now()
+        corr = AttendanceCorrection(
+            attendance_kind="TEACHER",
+            attendance_id=attendance_id,
+            old_status=old_status,
+            new_status=code,
+            old_remarks=old_remarks,
+            new_remarks=new_remarks,
+            reason=cleaned_reason,
+            corrected_by_admin_id=admin_id,
+            corrected_by=actor_name,
+            corrected_at=now,
+        )
+        db.add(corr)
+        row.status = code
+        row.remarks = new_remarks
+        row.correction_reason = cleaned_reason
+        row.recorded_by = actor_name
+        row.recorded_by_admin_id = admin_id
+        row.updated_at = now
+        db.flush()
+        _audit(db, "CORRECT_TEACHER_ATTENDANCE", "teacher_attendance", attendance_id, actor_name,
+               f"{old_status} -> {code}: {cleaned_reason}")
+        return corr.correction_id
 
 
 def record_bulk_attendance(

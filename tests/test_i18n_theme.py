@@ -114,7 +114,7 @@ def test_migration_8_creates_app_settings_and_preserves_data(tmp_path):
             "INSERT INTO students(student_code, first_name, father_name, admission_date, status, created_at, updated_at) "
             "VALUES ('ADE-2026-0001','Keep','Me','2026-01-01','Active','x','x')"
         ))
-    assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 13
+    assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 14
     with engine.connect() as connection:
         tables = {row[0] for row in connection.execute(
             text("SELECT name FROM sqlite_master WHERE type='table'")

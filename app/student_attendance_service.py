@@ -24,6 +24,7 @@ ATTENDANCE_STATUSES = (
     "PRESENT",
     "ABSENT",
     "LATE",
+    "EXCUSED",
     "APPROVED_LEAVE",
     "UNAPPROVED_ABSENCE",
 )
@@ -33,6 +34,7 @@ STATUS_SHORT_CODES = {
     "PRESENT": "P",
     "ABSENT": "A",
     "LATE": "L",
+    "EXCUSED": "E",
     "APPROVED_LEAVE": "AL",
     "UNAPPROVED_ABSENCE": "UA",
 }
@@ -97,7 +99,16 @@ def _validate_enrollment_for_date(db, enrollment_id: int, day: str) -> Enrollmen
 
 
 def _upsert_in_session(db, enrollment_id: int, day: str, status: str,
-                       remarks: str | None, actor: str | None) -> tuple[int, bool]:
+                       remarks: str | None, actor: str | None, *, source: str = "MANUAL") -> tuple[int, bool]:
+    from app.administrator_service import current_session
+
+    sess = current_session()
+    actor_name = (actor or (sess.username if sess else "Administrator")).strip() or "Administrator"
+    admin_id = sess.admin_id if sess else None
+    src = (source or "MANUAL").upper()
+    if src not in ("MANUAL", "QR"):
+        raise StudentAttendanceError("Attendance source must be MANUAL or QR.")
+
     enrollment = _validate_enrollment_for_date(db, enrollment_id, day)
     cleaned_remarks = (remarks or "").strip() or None
     row = db.scalar(select(StudentAttendance).where(
@@ -105,25 +116,33 @@ def _upsert_in_session(db, enrollment_id: int, day: str, status: str,
         StudentAttendance.attendance_date == day,
     ))
     created = row is None
+    now = _now()
     if row is not None:
         previous = row.status
         row.status = status
         row.remarks = cleaned_remarks
+        row.recorded_by = actor_name
+        row.recorded_by_admin_id = admin_id
+        row.updated_at = now
         action = "UPDATE_STUDENT_ATTENDANCE"
-        detail = {"enrollment_id": enrollment_id, "date": day, "from": previous, "status": status}
+        detail = {"enrollment_id": enrollment_id, "date": day, "from": previous, "status": status, "source": src}
     else:
         row = StudentAttendance(
             enrollment_id=enrollment_id,
             attendance_date=day,
             status=status,
             remarks=cleaned_remarks,
-            created_at=_now(),
+            source=src,
+            recorded_by=actor_name,
+            recorded_by_admin_id=admin_id,
+            created_at=now,
+            updated_at=now,
         )
         db.add(row)
         action = "RECORD_STUDENT_ATTENDANCE"
-        detail = {"enrollment_id": enrollment_id, "date": day, "status": status}
+        detail = {"enrollment_id": enrollment_id, "date": day, "status": status, "source": src}
     db.flush()
-    _audit(db, enrollment.student_id, action, row.attendance_id, actor, detail)
+    _audit(db, enrollment.student_id, action, row.attendance_id, actor_name, detail)
     return row.attendance_id, created
 
 
@@ -133,6 +152,8 @@ def record_student_attendance(
     status: str,
     remarks: str | None = None,
     actor: str | None = None,
+    *,
+    source: str = "MANUAL",
 ) -> int:
     """Create or update the single attendance record for an enrollment and date."""
     day = _parse_date(attendance_date, "Attendance date").isoformat()
@@ -143,10 +164,75 @@ def record_student_attendance(
         raise StudentAttendanceError("Choose a valid attendance status.")
     try:
         with SessionLocal.begin() as db:
-            attendance_id, _ = _upsert_in_session(db, enrollment_id, day, code, remarks, actor)
+            attendance_id, _ = _upsert_in_session(db, enrollment_id, day, code, remarks, actor, source=source)
             return attendance_id
     except IntegrityError as exc:
         raise StudentAttendanceError("Could not save attendance due to a database constraint.") from exc
+
+
+def correct_student_attendance(
+    attendance_id: int,
+    new_status: str,
+    reason: str,
+    remarks: str | None = None,
+    actor: str | None = None,
+) -> int:
+    """Correct an existing attendance row with a mandatory reason and append-only history."""
+    from app.administrator_service import current_session
+    from app.exam_models import AttendanceCorrection
+
+    cleaned_reason = (reason or "").strip()
+    if not cleaned_reason:
+        raise StudentAttendanceError("A reason is required to correct attendance.")
+    code = (new_status or "").strip().upper()
+    if code not in ATTENDANCE_STATUSES:
+        raise StudentAttendanceError("Choose a valid attendance status.")
+    sess = current_session()
+    actor_name = (actor or (sess.username if sess else "Administrator")).strip() or "Administrator"
+    admin_id = sess.admin_id if sess else None
+    with SessionLocal.begin() as db:
+        row = db.get(StudentAttendance, attendance_id)
+        if row is None:
+            raise StudentAttendanceError("Attendance record not found.")
+        enrollment = db.get(Enrollment, row.enrollment_id)
+        old_status = row.status
+        old_remarks = row.remarks
+        new_remarks = old_remarks if remarks is None else ((remarks or "").strip() or None)
+        now = _now()
+        corr = AttendanceCorrection(
+            attendance_kind="STUDENT",
+            attendance_id=attendance_id,
+            old_status=old_status,
+            new_status=code,
+            old_remarks=old_remarks,
+            new_remarks=new_remarks,
+            reason=cleaned_reason,
+            corrected_by_admin_id=admin_id,
+            corrected_by=actor_name,
+            corrected_at=now,
+        )
+        db.add(corr)
+        row.status = code
+        row.remarks = new_remarks
+        row.correction_reason = cleaned_reason
+        row.recorded_by = actor_name
+        row.recorded_by_admin_id = admin_id
+        row.updated_at = now
+        db.flush()
+        _audit(db, enrollment.student_id, "CORRECT_STUDENT_ATTENDANCE", attendance_id, actor_name, {
+            "from": old_status, "to": code, "reason": cleaned_reason,
+        })
+        return corr.correction_id
+
+
+def list_attendance_corrections(attendance_kind: str = "STUDENT", attendance_id: int | None = None) -> list:
+    from app.exam_models import AttendanceCorrection
+
+    with SessionLocal() as db:
+        stmt = select(AttendanceCorrection).where(AttendanceCorrection.attendance_kind == attendance_kind.upper())
+        if attendance_id is not None:
+            stmt = stmt.where(AttendanceCorrection.attendance_id == attendance_id)
+        return list(db.scalars(stmt.order_by(AttendanceCorrection.correction_id.desc())).all())
 
 
 def record_bulk_attendance(

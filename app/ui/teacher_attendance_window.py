@@ -663,9 +663,14 @@ class TeacherAttendanceWindow(QDialog):
             lock_key=True,
         )
         if dialog.exec():
-            teacher_id, day, status, remarks = dialog.values()
+            _teacher_id, _day, status, remarks = dialog.values()
+            reason, ok = QInputDialog.getText(
+                self, i18n.t("Correction reason"), i18n.t("Reason (required):")
+            )
+            if not ok:
+                return
             try:
-                svc.record_attendance(teacher_id, day, status, remarks=remarks)
+                svc.correct_teacher_attendance(record.attendance_id, status, reason, remarks=remarks)
                 self.refresh()
             except (svc.TeacherError, SQLAlchemyError, ValueError) as exc:
                 QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))

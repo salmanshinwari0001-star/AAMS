@@ -375,11 +375,27 @@ def install_teacher_payroll_guards(connection) -> None:
             OR NEW.created_by <> OLD.created_by
             OR (OLD.effective_to IS NOT NULL AND NEW.effective_to IS NOT OLD.effective_to)
         BEGIN SELECT RAISE(ABORT, 'commission rate history is append-only'); END""")
+    # Phase 4 append-only academic history triggers.
+    for tbl, label in (
+        ("result_adjustments", "result adjustment history"),
+        ("certificate_reprints", "certificate reprint history"),
+        ("attendance_corrections", "attendance correction history"),
+    ):
+        connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS trg_{tbl}_no_update
+            BEFORE UPDATE ON {tbl}
+            BEGIN SELECT RAISE(ABORT, '{label} is append-only'); END""")
+        connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS trg_{tbl}_no_delete
+            BEFORE DELETE ON {tbl}
+            BEGIN SELECT RAISE(ABORT, '{label} cannot be deleted'); END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_certificate_no_delete
+        BEFORE DELETE ON certificates
+        BEGIN SELECT RAISE(ABORT, 'certificates cannot be deleted; revoke them instead'); END""")
 
 
 def initialize_database() -> None:
     # Import model modules so their tables register before the additive migration runner.
     import app.academic_models as _academic_models  # noqa: F401
+    import app.exam_models as _exam_models  # noqa: F401
     import app.fee_models as _fee_models  # noqa: F401
     import app.finance_models as _finance_models  # noqa: F401
     import app.models as _student_models  # noqa: F401

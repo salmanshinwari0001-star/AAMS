@@ -191,10 +191,216 @@ def enroll_student_in_offering(student_id,offering_id,start_date,actor=None):
         finish=_date(offering.end_date,"Offering end") if offering.end_date else None
         if not plan or not year or start<year.start_date or (finish and finish>year.end_date):raise CourseManagementError("Fee plan Academic Year must cover this Offering.")
         course=db.get(Course,offering.course_id)
-        row=Enrollment(student_id=student_id,program_id=course.program_id,class_id=offering_id,start_date=start.isoformat(),end_date=finish.isoformat() if finish else None,enrollment_status="Active",created_at=_now())
+        row=Enrollment(student_id=student_id,program_id=course.program_id,class_id=offering_id,academic_year_id=plan.academic_year_id,start_date=start.isoformat(),end_date=finish.isoformat() if finish else None,enrollment_status="Active",created_at=_now())
         db.add(row);db.flush()
         db.add(StudentFeeAssignment(student_id=student_id,enrollment_id=row.enrollment_id,fee_plan_id=plan.id,academic_year_id=plan.academic_year_id,monthly_amount_override=None,start_month=1,end_month=12,assigned_at=datetime.now().replace(microsecond=0),billing_start_date=start,billing_end_date=finish,is_active=True))
         db.flush();_audit(db,"ENROLL_IN_OFFERING","student_enrollments",row.enrollment_id,actor);return row.enrollment_id
+
+
+def transfer_enrollment(enrollment_id: int, target_offering_id: int, transfer_date: str, reason: str, actor: str | None = None) -> int:
+    """Transfer an active enrollment to another active offering while preserving full history."""
+    when = _date(transfer_date, "Transfer date")
+    cleaned = (reason or "").strip()
+    if not cleaned:
+        raise CourseManagementError("Transfer reason is required.")
+    with SessionLocal.begin() as db:
+        source = db.get(Enrollment, enrollment_id)
+        if not source or source.enrollment_status != "Active":
+            raise CourseManagementError("Only an active enrollment can be transferred.")
+        if source.class_id == target_offering_id:
+            raise CourseManagementError("Target offering must differ from the current offering.")
+        if when.isoformat() < source.start_date:
+            raise CourseManagementError("Transfer date cannot precede original enrollment start date.")
+        target = db.get(ClassOffering, target_offering_id)
+        if not target or not target.is_active:
+            raise CourseManagementError("Target offering must be active.")
+        if (target.start_date and when.isoformat() < target.start_date) or (target.end_date and when.isoformat() > target.end_date):
+            raise CourseManagementError("Transfer date falls outside target offering dates.")
+        dup = db.scalar(select(Enrollment.enrollment_id).where(
+            Enrollment.student_id == source.student_id,
+            Enrollment.class_id == target_offering_id,
+            Enrollment.enrollment_status == "Active",
+        ))
+        if dup:
+            raise CourseManagementError("Student already has an active enrollment in the target offering.")
+        limits = [target.capacity] if target.capacity is not None else []
+        for sched in db.scalars(select(OfferingSchedule).where(OfferingSchedule.offering_id == target_offering_id, OfferingSchedule.status == "Active")):
+            room = db.get(Classroom, sched.room_id) if sched.room_id else None
+            if room and room.capacity:
+                limits.append(room.capacity)
+        if limits and (db.scalar(select(func.count()).select_from(Enrollment).where(Enrollment.class_id == target_offering_id, Enrollment.enrollment_status == "Active")) or 0) >= min(limits):
+            raise CourseManagementError("Target offering/room capacity is full.")
+        fee_link = db.scalar(select(OfferingFeePlan).where(
+            OfferingFeePlan.offering_id == target_offering_id,
+            OfferingFeePlan.valid_from <= when.isoformat(),
+            (OfferingFeePlan.valid_to.is_(None)) | (OfferingFeePlan.valid_to >= when.isoformat()),
+        ))
+        if not fee_link:
+            raise CourseManagementError("An effective offering fee plan is required before transfer.")
+        plan = db.get(FeePlan, fee_link.fee_plan_id)
+        year = db.get(AcademicYear, plan.academic_year_id) if plan else None
+        finish = _date(target.end_date, "Offering end") if target.end_date else None
+        if not plan or not year or when < year.start_date or (finish and finish > year.end_date):
+            raise CourseManagementError("Target fee plan Academic Year must cover the offering dates.")
+
+        now = _now()
+        source.enrollment_status = "Transferred"
+        source.end_date = when.isoformat()
+        source.notes = f"{(source.notes + '; ') if source.notes else ''}Transferred on {when.isoformat()}: {cleaned}"
+        source.updated_at = now
+        # Deactivate old fee assignment linked to the transferred enrollment so future charges stop cleanly.
+        for old_fa in db.scalars(select(StudentFeeAssignment).where(StudentFeeAssignment.enrollment_id == source.enrollment_id, StudentFeeAssignment.is_active.is_(True))):
+            old_fa.is_active = False
+            old_fa.billing_end_date = when
+
+        course = db.get(Course, target.course_id)
+        dest = Enrollment(
+            student_id=source.student_id,
+            program_id=course.program_id,
+            class_id=target_offering_id,
+            academic_year_id=plan.academic_year_id,
+            transferred_from_enrollment_id=source.enrollment_id,
+            start_date=when.isoformat(),
+            end_date=finish.isoformat() if finish else None,
+            enrollment_status="Active",
+            notes=f"Transferred from enrollment #{source.enrollment_id}: {cleaned}",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(dest)
+        db.flush()
+        db.add(StudentFeeAssignment(
+            student_id=source.student_id,
+            enrollment_id=dest.enrollment_id,
+            fee_plan_id=plan.id,
+            academic_year_id=plan.academic_year_id,
+            monthly_amount_override=None,
+            start_month=1,
+            end_month=12,
+            assigned_at=datetime.now().replace(microsecond=0),
+            billing_start_date=when,
+            billing_end_date=finish,
+            is_active=True,
+        ))
+        db.flush()
+        _audit(db, "TRANSFER_ENROLLMENT", "student_enrollments", dest.enrollment_id, actor, f"from={source.enrollment_id}; to_offering={target_offering_id}; reason={cleaned}")
+        return dest.enrollment_id
+
+
+def withdraw_enrollment(enrollment_id: int, end_date: str, reason: str, actor: str | None = None) -> None:
+    when = _date(end_date, "Withdrawal date")
+    cleaned = (reason or "").strip()
+    if not cleaned:
+        raise CourseManagementError("Withdrawal reason is required.")
+    with SessionLocal.begin() as db:
+        row = db.get(Enrollment, enrollment_id)
+        if not row or row.enrollment_status != "Active":
+            raise CourseManagementError("Only an active enrollment can be withdrawn.")
+        if when.isoformat() < row.start_date:
+            raise CourseManagementError("Withdrawal date cannot precede start date.")
+        row.enrollment_status = "Withdrawn"
+        row.end_date = when.isoformat()
+        row.notes = f"{(row.notes + '; ') if row.notes else ''}Withdrawn: {cleaned}"
+        row.updated_at = _now()
+        for old_fa in db.scalars(select(StudentFeeAssignment).where(StudentFeeAssignment.enrollment_id == row.enrollment_id, StudentFeeAssignment.is_active.is_(True))):
+            old_fa.is_active = False
+            old_fa.billing_end_date = when
+        _audit(db, "WITHDRAW_ENROLLMENT", "student_enrollments", enrollment_id, actor, cleaned)
+
+
+def complete_enrollment(enrollment_id: int, end_date: str, reason: str = "", actor: str | None = None) -> None:
+    when = _date(end_date, "Completion date")
+    cleaned = (reason or "").strip()
+    with SessionLocal.begin() as db:
+        row = db.get(Enrollment, enrollment_id)
+        if not row or row.enrollment_status != "Active":
+            raise CourseManagementError("Only an active enrollment can be marked completed.")
+        if when.isoformat() < row.start_date:
+            raise CourseManagementError("Completion date cannot precede start date.")
+        row.enrollment_status = "Completed"
+        row.end_date = when.isoformat()
+        if cleaned:
+            row.notes = f"{(row.notes + '; ') if row.notes else ''}Completed: {cleaned}"
+        row.updated_at = _now()
+        _audit(db, "COMPLETE_ENROLLMENT", "student_enrollments", enrollment_id, actor, cleaned or "Course completed")
+
+
+def list_enrollment_history(
+    student_id: int | None = None,
+    offering_id: int | None = None,
+    academic_year_id: int | None = None,
+    status: str | None = None,
+    search: str | None = None,
+) -> list[dict]:
+    with SessionLocal() as db:
+        stmt = (
+            select(Enrollment, Student, Program, ClassOffering, AcademicYear)
+            .join(Student, Student.student_id == Enrollment.student_id)
+            .join(Program, Program.program_id == Enrollment.program_id)
+            .outerjoin(ClassOffering, ClassOffering.class_id == Enrollment.class_id)
+            .outerjoin(AcademicYear, AcademicYear.id == Enrollment.academic_year_id)
+        )
+        if student_id is not None:
+            stmt = stmt.where(Enrollment.student_id == student_id)
+        if offering_id is not None:
+            stmt = stmt.where(Enrollment.class_id == offering_id)
+        if academic_year_id is not None:
+            stmt = stmt.where(Enrollment.academic_year_id == academic_year_id)
+        if status:
+            stmt = stmt.where(Enrollment.enrollment_status == status)
+        if search and search.strip():
+            like = f"%{search.strip().lower()}%"
+            stmt = stmt.where(
+                func.lower(Student.student_code).like(like)
+                | func.lower(Student.first_name).like(like)
+                | func.lower(func.coalesce(Student.last_name, "")).like(like)
+                | func.lower(Program.program_name).like(like)
+                | func.lower(func.coalesce(ClassOffering.class_code, "")).like(like)
+            )
+        rows = db.execute(stmt.order_by(Enrollment.start_date.desc(), Enrollment.enrollment_id.desc())).all()
+        return [
+            {
+                "enrollment_id": enr.enrollment_id,
+                "student_id": st.student_id,
+                "student_code": st.student_code,
+                "student_name": f"{st.first_name} {st.last_name or ''}".strip(),
+                "program_id": prg.program_id,
+                "program_name": prg.program_name,
+                "offering_id": off.class_id if off else None,
+                "class_code": off.class_code if off else "",
+                "academic_year_id": ay.id if ay else None,
+                "academic_year_name": ay.name if ay else "",
+                "start_date": enr.start_date,
+                "end_date": enr.end_date or "",
+                "status": enr.enrollment_status,
+                "transferred_from_enrollment_id": enr.transferred_from_enrollment_id,
+                "notes": enr.notes or "",
+            }
+            for enr, st, prg, off, ay in rows
+        ]
+
+
+def academic_dashboard_summary() -> dict:
+    from app.academic_models import StudentAttendance, TeacherAttendance
+    from app.exam_models import Certificate, Exam, ExamResult, StudentQrToken
+
+    today = date.today().isoformat()
+    with SessionLocal() as db:
+        return {
+            "active_students": int(db.scalar(select(func.count()).select_from(Student).where(Student.status == "Active")) or 0),
+            "active_teachers": int(db.scalar(select(func.count()).select_from(Teacher).where(Teacher.status == "Active")) or 0),
+            "active_programs": int(db.scalar(select(func.count()).select_from(Program).where(Program.is_active == 1)) or 0),
+            "active_courses": int(db.scalar(select(func.count()).select_from(Course).where(Course.is_active == 1)) or 0),
+            "active_offerings": int(db.scalar(select(func.count()).select_from(ClassOffering).where(ClassOffering.is_active == 1)) or 0),
+            "active_enrollments": int(db.scalar(select(func.count()).select_from(Enrollment).where(Enrollment.enrollment_status == "Active")) or 0),
+            "completed_enrollments": int(db.scalar(select(func.count()).select_from(Enrollment).where(Enrollment.enrollment_status == "Completed")) or 0),
+            "today_student_attendance": int(db.scalar(select(func.count()).select_from(StudentAttendance).where(StudentAttendance.attendance_date == today)) or 0),
+            "today_teacher_attendance": int(db.scalar(select(func.count()).select_from(TeacherAttendance).where(TeacherAttendance.attendance_date == today)) or 0),
+            "total_exams": int(db.scalar(select(func.count()).select_from(Exam)) or 0),
+            "published_results": int(db.scalar(select(func.count()).select_from(ExamResult).where(ExamResult.status == "PUBLISHED")) or 0),
+            "issued_certificates": int(db.scalar(select(func.count()).select_from(Certificate).where(Certificate.status == "ISSUED")) or 0),
+            "active_qr_cards": int(db.scalar(select(func.count()).select_from(StudentQrToken).where(StudentQrToken.status == "ACTIVE")) or 0),
+        }
 
 def list_programs(include_inactive=False):
     with SessionLocal() as db:

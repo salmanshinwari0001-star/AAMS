@@ -14,8 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app import course_service, i18n
-from app.ui import theme
+from app import course_service, i18n, theme
 
 METRIC_SPECS = (
     ("active_students", "Active students"),

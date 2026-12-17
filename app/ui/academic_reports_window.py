@@ -20,10 +20,9 @@ from PySide6.QtWidgets import (
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import academic_reports, i18n
+from app import academic_reports, i18n, theme
 from app.database import SessionLocal
 from app.models import Student
-from app.ui import theme
 
 
 class AcademicReportsWindow(QWidget):

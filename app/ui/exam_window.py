@@ -22,11 +22,10 @@ from PySide6.QtWidgets import (
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import exam_service, i18n
+from app import exam_service, i18n, theme
 from app.academic_models import ClassOffering
 from app.database import SessionLocal
 from app.models import Enrollment, Student
-from app.ui import theme
 
 
 class ExamWindow(QWidget):

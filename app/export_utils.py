@@ -263,8 +263,13 @@ def export_html_pdf(html_content: str, plain_lines: list[str], path: str | Path)
     """Export HTML via Qt `QPdfWriter` when available, otherwise pure-Python PDF 1.4."""
     out = str(path)
     try:
-        from PySide6.QtGui import QPdfWriter, QTextDocument
+        from PySide6.QtGui import QGuiApplication, QPdfWriter, QTextDocument
 
+        # QPdfWriter needs a live GUI application for font and text-engine
+        # initialization. Service-level exports may run headlessly (including
+        # scheduled jobs and tests), where the pure-Python PDF is safer.
+        if QGuiApplication.instance() is None:
+            return _write_simple_pdf(plain_lines, out)
         writer = QPdfWriter(out)
         writer.setResolution(300)
         doc = QTextDocument()

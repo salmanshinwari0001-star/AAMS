@@ -21,10 +21,9 @@ from PySide6.QtWidgets import (
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import certificate_service, i18n
+from app import certificate_service, i18n, theme
 from app.database import SessionLocal
 from app.models import Enrollment, Student
-from app.ui import theme
 
 HEADERS = ("ID", "Certificate No", "Student code", "Student", "Program", "Completed", "Result", "Issued", "Status")
 

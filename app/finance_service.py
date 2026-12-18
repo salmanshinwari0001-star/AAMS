@@ -132,6 +132,7 @@ def create_financial_account(name: str, account_type: str, opening_balance="0", 
         raise FinanceError("Opening date must use YYYY-MM-DD.") from exc
     try:
         with SessionLocal.begin() as db:
+            _check_open_period(db, opening_date)
             row = FinancialAccount(account_name=name, account_type=account_type, currency_code="AFN",
                                    opening_balance_minor=opening_minor, opening_date=opening_date or date.today().isoformat(), is_active=1)
             db.add(row); db.flush()
@@ -144,6 +145,22 @@ def _check_open_period(db, when: str) -> None:
     period = db.scalar(select(FinancialPeriod).where(FinancialPeriod.period_start <= when[:10], FinancialPeriod.period_end >= when[:10]))
     if period and period.status == "CLOSED":
         raise FinanceError("This date is in a closed financial period; post a documented correction in an open period.")
+
+
+def find_paid_refunds_missing_paid_at() -> list[int]:
+    """Read-only diagnostic returning IDs of legacy paid refunds without a date.
+
+    Historical rows are deliberately not repaired or assigned an inferred date;
+    an administrator can review the returned records before attempting edits.
+    """
+    missing_date = or_(Refund.paid_at.is_(None), func.length(func.trim(Refund.paid_at)) == 0)
+    with SessionLocal() as db:
+        return list(db.scalars(
+            select(Refund.refund_id)
+            .where(Refund.status == "PAID", missing_date)
+            .order_by(Refund.refund_id)
+        ).all())
+
 
 def _ensure_funds(db, account: FinancialAccount, when: str, amount: int) -> None:
     incoming = db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(
@@ -300,7 +317,8 @@ def request_refund(payment_id: int, amount, reason: str, actor: str | None = Non
         payment = db.get(Payment, payment_id)
         if not payment or payment.is_void:
             raise FinanceError("Refund must reference a confirmed, non-void payment.")
-        _check_open_period(db, _now())
+        # A pending request is workflow metadata, not a financial posting. The
+        # accounting date is assigned only when the refund is actually paid.
         row = Refund(payment_id=payment_id, amount_minor=value, reason=reason, status="PENDING", created_at=_now())
         db.add(row); db.flush(); _audit(db, "REQUEST_REFUND", "fee_refunds", row.refund_id, actor, reason)
         return row.refund_id
@@ -353,6 +371,7 @@ def approve_refund(refund_id: int, account_id: int, admin_id: int, paid_at: str,
         if allocation_total != refund.amount_minor or already + refund.amount_minor > sum((_money(x.allocated_amount) for x in db.scalars(select(PaymentAllocation).where(PaymentAllocation.payment_id == payment.id))), 0):
             raise FinanceError("Refund allocations must explicitly add up to the approved refund and remain within the payment's allocations.")
         refund.status = "PAID"; refund.approved_by_admin_id = admin_id; refund.approved_at = _now(); refund.paid_at = when.isoformat(); refund.account_id = account_id
+        db.flush()  # persist the authoritative paid_at before inserting source-linked rows
         for allocation_id, amount_minor in refund_rows:
             db.add(RefundAllocation(refund_id=refund.refund_id, payment_allocation_id=allocation_id, amount_minor=amount_minor))
         _ensure_funds(db, account, when.isoformat(), refund.amount_minor)
@@ -410,7 +429,13 @@ def financial_summary(start_date: str, end_date: str) -> dict[str, int]:
         refunds = int(db.scalar(select(func.coalesce(func.sum(Refund.amount_minor), 0)).where(Refund.status == "PAID", Refund.paid_at >= start_ts, Refund.paid_at <= end_ts)) or 0)
         other_income = int(db.scalar(select(func.coalesce(func.sum(OtherIncome.amount_minor), 0)).where(OtherIncome.status == "CONFIRMED", OtherIncome.received_at >= start_ts, OtherIncome.received_at <= end_ts)) or 0)
         expenses = int(db.scalar(select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(Expense.status == "APPROVED", Expense.incurred_on >= start.isoformat(), Expense.incurred_on <= end.isoformat())) or 0)
-        salaries = int(db.scalar(select(func.coalesce(func.sum(TeacherSalary.net_salary_minor), 0)).where(TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")), TeacherSalary.calculated_at >= start_ts, TeacherSalary.calculated_at <= end_ts)) or 0)
+        # Salary recognition follows the selected financial period, not the
+        # wall-clock timestamp when staff happened to calculate the draft.
+        salaries = int(db.scalar(select(func.coalesce(func.sum(TeacherSalary.net_salary_minor), 0))
+            .join(FinancialPeriod, FinancialPeriod.period_id == TeacherSalary.period_id)
+            .where(TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")),
+                   FinancialPeriod.period_end >= start.isoformat(),
+                   FinancialPeriod.period_end <= end.isoformat())) or 0)
         incoming = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(CashMovement.status == "CONFIRMED", CashMovement.direction == "IN", CashMovement.occurred_at <= end_ts)) or 0)
         outgoing = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(CashMovement.status == "CONFIRMED", CashMovement.direction == "OUT", CashMovement.occurred_at <= end_ts)) or 0)
         opening = int(db.scalar(select(func.coalesce(func.sum(FinancialAccount.opening_balance_minor), 0)).where(FinancialAccount.opening_date <= end.isoformat())) or 0)
@@ -604,7 +629,8 @@ def reopen_financial_period(period_id: int, username: str, password: str, reason
 
 
 def _target_original_amount(db, target_type: str, target_id: int, ledger: str) -> tuple[int, str, int]:
-    """Return (signed_pul_amount, source_date, original_closed_period_id) for a target record."""
+    """Return (signed_pul_amount, accounting_date, original_closed_period_id)."""
+    source_period_id = None
     if target_type == "PAYMENT":
         payment = db.get(Payment, target_id)
         if not payment or payment.is_void:
@@ -615,9 +641,9 @@ def _target_original_amount(db, target_type: str, target_id: int, ledger: str) -
             raise FinanceError("Payment corrections belong to the FEE_INCOME ledger.")
     elif target_type == "REFUND":
         refund = db.get(Refund, target_id)
-        if not refund or refund.status != "PAID":
-            raise FinanceError("A paid refund is required for a financial correction.")
-        when = (refund.paid_at or refund.created_at)
+        if not refund or refund.status != "PAID" or not refund.paid_at:
+            raise FinanceError("A paid refund with an accounting date is required for a financial correction.")
+        when = refund.paid_at
         amount = int(refund.amount_minor)
         if ledger != "REFUNDS":
             raise FinanceError("Refund corrections belong to the REFUNDS ledger.")
@@ -641,7 +667,13 @@ def _target_original_amount(db, target_type: str, target_id: int, ledger: str) -
         salary = db.get(TeacherSalary, target_id)
         if not salary or salary.status != "APPROVED":
             raise FinanceError("An approved teacher salary is required for a financial correction.")
-        when = salary.approved_at or salary.calculated_at
+        # Salary recognition follows its financial period, not when it was
+        # calculated or approved. Use its explicit FK to avoid date ambiguity.
+        source_period_id = salary.period_id
+        period = db.get(FinancialPeriod, source_period_id)
+        if not period:
+            raise FinanceError("The salary's financial period was not found.")
+        when = period.period_end
         amount = int(salary.net_salary_minor)
         if ledger != "SALARY":
             raise FinanceError("Salary corrections belong to the SALARY ledger.")
@@ -651,7 +683,7 @@ def _target_original_amount(db, target_type: str, target_id: int, ledger: str) -
             charge = db.get(MonthlyFeeCharge, target_id)
             if not charge:
                 raise FinanceError("Fee charge not found.")
-            when = charge.created_at.isoformat()
+            when = charge.due_date.isoformat()
             amount = _money(charge.amount_due, allow_zero=True)
         else:
             adjustment = db.get(FeeAdjustment, target_id)
@@ -664,11 +696,16 @@ def _target_original_amount(db, target_type: str, target_id: int, ledger: str) -
             raise FinanceError("Charge/adjustment corrections belong to the RECEIVABLE ledger.")
     else:
         raise FinanceError("Unsupported financial correction target type.")
-    period = db.scalar(select(FinancialPeriod).where(
-        FinancialPeriod.period_start <= when[:10], FinancialPeriod.period_end >= when[:10]))
+
+    accounting_date = when[:10]
+    if source_period_id is None:
+        period = db.scalar(select(FinancialPeriod).where(
+            FinancialPeriod.period_start <= accounting_date,
+            FinancialPeriod.period_end >= accounting_date,
+        ))
     if not period or period.status != "CLOSED":
         raise FinanceError("Corrections must reference a record from a closed financial period.")
-    return amount, when[:10], period.period_id
+    return amount, accounting_date, period.period_id
 
 
 def _open_posting_period(db, posted_on: str) -> FinancialPeriod:
@@ -691,8 +728,9 @@ def post_financial_correction(target_type: str, target_id: int, ledger: str, amo
 
     `amount` is signed AFN: positive increases the ledger value, negative decreases it.
     A REVERSAL must exactly cancel the original closed-period record's amount (and at
-    most one full reversal per original record is accepted). Every entry stores the
-    approving username/name and date and writes an AuditLog row in the same transaction.
+    most one full reversal per original record is accepted). Every entry requires
+    authenticated administrator credentials, a reason and an approver name, and writes
+    an AuditLog row in the same transaction.
     """
     kind = (correction_type or "").upper()
     if kind not in {"ADJUSTMENT", "REVERSAL"}:
@@ -706,11 +744,10 @@ def post_financial_correction(target_type: str, target_id: int, ledger: str, amo
         raise FinanceError("The approving person's name is required for a financial correction.")
     signed = _signed_money(amount)
     posted_on = posted_on or date.today().isoformat()
-    admin_id = None
-    actor = approver
-    if username is not None or password is not None:
-        admin = authenticate_administrator(username or "", password or "", action="POST_FINANCIAL_CORRECTION_FAILED")
-        admin_id, actor = admin.admin_id, admin.username
+    if not (username or "").strip() or not password:
+        raise FinanceError("Authenticated administrator credentials are required for a financial correction.")
+    admin = authenticate_administrator(username, password, action="POST_FINANCIAL_CORRECTION_FAILED")
+    admin_id, actor = admin.admin_id, admin.username
     with SessionLocal.begin() as db:
         posting_period = _open_posting_period(db, posted_on)
         original_amount, _source_date, closed_period_id = _target_original_amount(db, target_type, target_id, ledger)
@@ -872,6 +909,7 @@ def update_financial_account(
                 date.fromisoformat(opening_date)
             except ValueError as exc:
                 raise FinanceError("Opening date must use YYYY-MM-DD.") from exc
+            _check_open_period(db, opening_date)
             if has_close:
                 raise FinanceError("Account opening values cannot change after a financial close.")
             account.opening_date = opening_date

@@ -296,34 +296,35 @@ def test_correction_validation_rules():
     ctx = closed_january_with_activity()
     income, expense = ctx["income"], ctx["expense"]
     february = setup_period("2026-02-01", "2026-02-28")
+    credentials = {"username": ctx["admin_name"], "password": PASSWORD}
 
     # Needs a documented reason, approver, non-zero two-decimal amount.
     with pytest.raises(fin.FinanceError):
-        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "-10", reason="", approved_by="A", posted_on="2026-02-10")
+        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "-10", reason="", approved_by="A", posted_on="2026-02-10", **credentials)
     with pytest.raises(fin.FinanceError):
-        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "-10", reason="x", approved_by="", posted_on="2026-02-10")
+        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "-10", reason="x", approved_by="", posted_on="2026-02-10", **credentials)
     with pytest.raises(fin.FinanceError):
-        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "0", reason="x", approved_by="A", posted_on="2026-02-10")
+        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "0", reason="x", approved_by="A", posted_on="2026-02-10", **credentials)
     with pytest.raises(fin.FinanceError):
-        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "-1.001", reason="x", approved_by="A", posted_on="2026-02-10")
+        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "-1.001", reason="x", approved_by="A", posted_on="2026-02-10", **credentials)
     # Ledger must match the target record type.
     with pytest.raises(fin.FinanceError):
-        fin.post_financial_correction("OTHER_INCOME", income, "EXPENSES", "-10", reason="x", approved_by="A", posted_on="2026-02-10")
+        fin.post_financial_correction("OTHER_INCOME", income, "EXPENSES", "-10", reason="x", approved_by="A", posted_on="2026-02-10", **credentials)
     # Posting date must be in an open period; the closed month is protected.
     with pytest.raises(fin.FinanceError):
-        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "-10", reason="x", approved_by="A", posted_on="2026-01-20")
+        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "-10", reason="x", approved_by="A", posted_on="2026-01-20", **credentials)
     with pytest.raises(fin.FinanceError):
-        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "-10", reason="x", approved_by="A", posted_on="2026-03-10")
+        fin.post_financial_correction("OTHER_INCOME", income, "OTHER_INCOME", "-10", reason="x", approved_by="A", posted_on="2026-03-10", **credentials)
     # A closed-period target requires an actual closed period.
     open_expense = fin.create_expense(ctx["category"], "5.00", "2026-02-03", "Open period expense", actor="tester")
     with pytest.raises(fin.FinanceError):
-        fin.post_financial_correction("EXPENSE", open_expense, "EXPENSES", "-5", reason="x", approved_by="A", posted_on="2026-02-10")
+        fin.post_financial_correction("EXPENSE", open_expense, "EXPENSES", "-5", reason="x", approved_by="A", posted_on="2026-02-10", **credentials)
     # Reversal must cancel the exact original amount and only once.
     with pytest.raises(fin.FinanceError):
-        fin.post_financial_correction("EXPENSE", expense, "EXPENSES", "-39.00", correction_type="REVERSAL", reason="x", approved_by="A", posted_on="2026-02-10")
-    fin.post_financial_correction("EXPENSE", expense, "EXPENSES", "-40.00", correction_type="REVERSAL", reason="x", approved_by="A", posted_on="2026-02-10")
+        fin.post_financial_correction("EXPENSE", expense, "EXPENSES", "-39.00", correction_type="REVERSAL", reason="x", approved_by="A", posted_on="2026-02-10", **credentials)
+    fin.post_financial_correction("EXPENSE", expense, "EXPENSES", "-40.00", correction_type="REVERSAL", reason="x", approved_by="A", posted_on="2026-02-10", **credentials)
     with pytest.raises(fin.FinanceError):
-        fin.post_financial_correction("EXPENSE", expense, "EXPENSES", "-40.00", correction_type="REVERSAL", reason="x", approved_by="A", posted_on="2026-02-11")
+        fin.post_financial_correction("EXPENSE", expense, "EXPENSES", "-40.00", correction_type="REVERSAL", reason="x", approved_by="A", posted_on="2026-02-11", **credentials)
     # Corrections must come after the closed period, never inside it.
     with fin.SessionLocal() as db:
         assert db.get(FinancialPeriod, february).status == "OPEN"
@@ -534,14 +535,22 @@ def test_correction_authorization_failure_is_audited_and_has_no_effect():
         assert db.query(FinancialCorrection).count() == 0
     failed = [row for row in audit_actions() if row[0] == "POST_FINANCIAL_CORRECTION_FAILED"]
     assert failed and failed[-1][1] == "director"
-    # A correction explicitly approved without credentials is still recorded with the approving name.
+    # A name-only approval is not authorization; the rejected attempt leaves no row.
+    with pytest.raises(fin.FinanceError, match="credentials"):
+        fin.post_financial_correction(
+            "OTHER_INCOME", ctx["income"], "OTHER_INCOME", "-1.00", reason="Manual",
+            approved_by="Accountant", posted_on="2026-02-10",
+        )
+    with fin.SessionLocal() as db:
+        assert db.query(FinancialCorrection).count() == 0
     correction_id = fin.post_financial_correction(
         "OTHER_INCOME", ctx["income"], "OTHER_INCOME", "-1.00", reason="Manual",
         approved_by="Accountant", posted_on="2026-02-10",
+        username=ctx["admin_name"], password=PASSWORD,
     )
     with fin.SessionLocal() as db:
         correction = db.get(FinancialCorrection, correction_id)
-        assert correction.admin_id is None and correction.approved_by == "Accountant"
+        assert correction.admin_id == 1 and correction.approved_by == "Accountant"
     log = [row for row in audit_actions() if row[0] == "POST_FINANCIAL_ADJUSTMENT"][-1]
-    assert log[1] == "Accountant" and log[2]
+    assert log[1] == ctx["admin_name"] and log[2] and "Manual" in log[3]
 

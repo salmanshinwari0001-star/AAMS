@@ -88,6 +88,11 @@ class StudentFeeAssignment(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 class MonthlyFeeCharge(Base):
+    """A billed receivable whose accounting date is ``due_date``.
+
+    ``created_at`` is only the issuance/recording timestamp and must not be used
+    to decide which financial period owns the charge.
+    """
     __tablename__ = "monthly_fee_charges"
     __table_args__ = (UniqueConstraint("student_fee_assignment_id", "fee_component_id", "billing_year", "billing_month", name="uq_fee_charge_month"), CheckConstraint("billing_month BETWEEN 1 AND 12", name="ck_charge_month"), CheckConstraint("amount_due >= 0 AND amount_due <= 9999999999.99", name="ck_charge_amount"), Index("ix_charges_year_month", "academic_year_id", "billing_year", "billing_month"), Index("ix_charges_assignment", "student_fee_assignment_id"))
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -115,6 +120,7 @@ class Payment(Base):
     is_void: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 class PaymentAllocation(Base):
+    """Allocation detail; accounting date is inherited from its payment's ``paid_at``."""
     __tablename__ = "payment_allocations"
     __table_args__ = (UniqueConstraint("payment_id", "monthly_fee_charge_id", name="uq_payment_charge_allocation"), CheckConstraint("allocated_amount > 0 AND allocated_amount <= 9999999999.99", name="ck_allocation_amount"), Index("ix_allocations_charge", "monthly_fee_charge_id"))
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -124,6 +130,11 @@ class PaymentAllocation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 class FeeAdjustment(Base):
+    """A receivable adjustment posted on ``created_at`` against a frozen charge.
+
+    When it targets a monthly charge, the charge's ``due_date`` is also guarded
+    so a late entry cannot silently rewrite a closed-period balance.
+    """
     __tablename__ = "fee_adjustments"
     __table_args__ = (CheckConstraint("amount >= 0 AND amount <= 9999999999.99", name="ck_adjustment_amount"), CheckConstraint("adjustment_type IN ('DISCOUNT','WAIVER','CORRECTION')", name="ck_adjustment_type"), Index("ix_adjustments_assignment", "student_fee_assignment_id"))
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

@@ -10,7 +10,7 @@ from sqlalchemy import Engine, text
 
 from app.database import Base
 
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 11
 
 
 def _migration_1_initial_metadata(connection) -> None:
@@ -370,6 +370,17 @@ def _migration_10_student_leaves(connection) -> None:
     Base.metadata.create_all(connection, tables=[Base.metadata.tables["student_leaves"]])
 
 
+def _migration_11_financial_accounting_date_guards(connection) -> None:
+    """Replace stale closed-period triggers with accounting-date-aware guards.
+
+    This migration changes trigger definitions only. It does not rewrite or
+    backfill any existing financial rows, preserving their historical dates.
+    """
+    from app.database import install_financial_guards
+
+    install_financial_guards(connection)
+
+
 MIGRATIONS = {
     1: _migration_1_initial_metadata,
     2: _migration_2_teacher_commission,
@@ -381,6 +392,7 @@ MIGRATIONS = {
     8: _migration_8_app_settings,
     9: _migration_9_teacher_management,
     10: _migration_10_student_leaves,
+    11: _migration_11_financial_accounting_date_guards,
 }
 
 

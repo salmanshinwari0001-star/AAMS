@@ -37,6 +37,19 @@ jobs:
         run: ruff check app tests
       - name: Compile
         run: python -m compileall app main.py build_windows.py windows_smoke_test.py requirements.py
+      - name: Verify Windows Qt test runtime
+        if: runner.os == 'Windows'
+        run: python -c "from PySide6.QtWidgets import QApplication; QApplication([])"
+      - name: Windows financial-period regressions
+        if: runner.os == 'Windows'
+        run: >-
+          python -m pytest -q
+          tests/test_financial_period_accounting_dates.py
+          tests/test_financial_schema.py
+          tests/test_monthly_closing.py
+          tests/test_finance_service.py
+          tests/test_finance_transactions.py
+          tests/test_payroll_service.py
       - name: Tests
         run: python -m pytest -q
 
@@ -68,7 +81,7 @@ jobs:
           path: dist/AMS/
           if-no-files-found: error
       - name: Publish downloadable Windows package as GitHub Release asset
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

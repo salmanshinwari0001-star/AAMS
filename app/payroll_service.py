@@ -622,6 +622,7 @@ def reverse_salary_payment(salary_payment_id: int, reason: str, actor: str | Non
             salary = db.get(TeacherSalary, payment.salary_id)
             on = when.isoformat()
             _open_period_for_date(db, on)
+            _open_period_for_date(db, payment.paid_at)
             if datetime.fromisoformat(on) < datetime.fromisoformat(payment.paid_at):
                 raise PayrollError("A reversal cannot be dated before the original salary payment.")
             payment.status = "VOID"

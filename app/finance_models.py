@@ -95,6 +95,8 @@ CORRECTION_LEDGERS = (
 class FinancialCorrection(Base):
     """Adjustment or reversal posted in an open period against a closed-period record.
 
+    ``posted_on`` is the accounting date; ``created_at`` is audit metadata.
+
     Closed-period source rows stay immutable. Corrections add an explicit, audited
     signed entry in pul that references the original closed-period record and the
     later open period where it is posted, so later reports can explain every change.
@@ -180,6 +182,7 @@ class OtherIncome(Base):
 
 
 class Refund(Base):
+    """A refund is financially recognized on ``paid_at``; pending requests are not postings."""
     __tablename__ = "fee_refunds"
     __table_args__ = (CheckConstraint("amount_minor > 0", name="ck_refund_amount"), CheckConstraint("status IN ('PENDING','APPROVED','REJECTED','PAID','VOID')", name="ck_refund_status"), Index("ix_refunds_payment_status", "payment_id", "status"))
     refund_id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -195,6 +198,7 @@ class Refund(Base):
 
 
 class RefundAllocation(Base):
+    """Refund detail inherits its accounting date from the parent refund's ``paid_at``."""
     __tablename__ = "refund_allocations"
     __table_args__ = (CheckConstraint("amount_minor > 0", name="ck_refund_allocation_amount"), UniqueConstraint("refund_id", "payment_allocation_id", name="uq_refund_allocation_pair"))
     refund_allocation_id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -244,6 +248,7 @@ class CashMovement(Base):
 
 
 class TeacherSalary(Base):
+    """Salary accrual belongs to ``period_id``; ``calculated_at`` is metadata."""
     __tablename__ = "teacher_salaries"
     __table_args__ = (
         CheckConstraint("commission_basis_points BETWEEN 0 AND 10000", name="ck_salary_rate"),

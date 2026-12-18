@@ -17,6 +17,7 @@ from app.fee_models import (
     PaymentAllocation,
     StudentFeeAssignment,
 )
+from app.finance_models import FinancialPeriod
 from app.models import AuditLog, Enrollment, Student
 
 
@@ -33,6 +34,27 @@ def money(value, *, allow_zero=True):
     return amount
 
 def _now(): return datetime.now().astimezone().replace(tzinfo=None, microsecond=0)
+
+
+def _check_not_closed_period(db, when, label="Financial transaction"):
+    """Reject a fee operation whose accounting date belongs to a closed period."""
+    if isinstance(when, datetime):
+        day = when.date().isoformat()
+    elif isinstance(when, date):
+        day = when.isoformat()
+    else:
+        try:
+            day = date.fromisoformat(str(when)[:10]).isoformat()
+        except (TypeError, ValueError) as exc:
+            raise FeeError("Accounting date must use YYYY-MM-DD or ISO timestamp format.") from exc
+    period = db.scalar(select(FinancialPeriod).where(
+        FinancialPeriod.period_start <= day, FinancialPeriod.period_end >= day,
+    ))
+    if period and period.status == "CLOSED":
+        raise FeeError(
+            f"{label} date is in a closed financial period; post an authorized correction in an open period."
+        )
+
 
 def create_academic_year(name, start_date, end_date, activate=False):
     name=(name or "").strip()
@@ -167,9 +189,11 @@ def generate_monthly_charges(assignment_id,billing_year,due_day=10):
                     MonthlyFeeCharge.billing_year==billing_year,MonthlyFeeCharge.billing_month==month))
                 if exists: continue
                 amount=(assignment.monthly_amount_override if assignment.monthly_amount_override is not None else component.amount) if component.billing_frequency=="MONTHLY" else component.amount
+                due_date = date(billing_year, month, due_day)
+                _check_not_closed_period(db, due_date, "Monthly fee charge")
                 db.add(MonthlyFeeCharge(student_fee_assignment_id=assignment_id,fee_component_id=component.id,
                     academic_year_id=academic_year_id,billing_year=billing_year,billing_month=month,
-                    due_date=date(billing_year,month,due_day),amount_due=amount,created_at=_now())); count+=1
+                    due_date=due_date,amount_due=amount,created_at=_now())); count+=1
         db.flush()
     return count
 
@@ -195,7 +219,9 @@ def record_payment(student_id,amount,allocations,payment_method="CASH",reference
             assignment=db.get(StudentFeeAssignment,charge.student_fee_assignment_id)
             if assignment.student_id!=student_id: raise FeeError("A charge belongs to a different student.")
             if alloc>balance: raise FeeError(f"Allocation exceeds charge {charge_id} balance ({balance}).")
-        payment=Payment(receipt_no=receipt,student_id=student_id,paid_at=_now(),amount_received=amount,payment_method=method,reference_no=reference_no,received_by=received_by,notes=notes,is_void=False)
+        paid_at = _now()
+        _check_not_closed_period(db, paid_at, "Fee payment")
+        payment=Payment(receipt_no=receipt,student_id=student_id,paid_at=paid_at,amount_received=amount,payment_method=method,reference_no=reference_no,received_by=received_by,notes=notes,is_void=False)
         db.add(payment); db.flush()
         for charge_id,alloc in normalized.items(): db.add(PaymentAllocation(payment_id=payment.id,monthly_fee_charge_id=charge_id,allocated_amount=alloc,created_at=_now()))
         db.add(AuditLog(student_id=student_id,action="FEE_PAYMENT",changed_fields=f"receipt={receipt}; amount={amount}",action_date=_now().isoformat()))
@@ -204,16 +230,20 @@ def record_payment(student_id,amount,allocations,payment_method="CASH",reference
 def add_adjustment(assignment_id,amount,reason,adjustment_type="DISCOUNT",charge_id=None,approved_by=None):
     amount=money(amount); kind=adjustment_type.upper()
     if kind not in {"DISCOUNT","WAIVER","CORRECTION"}: raise FeeError("Invalid adjustment type.")
-    if not reason.strip() or not approved_by: raise FeeError("Reason and approver are required.")
+    reason=(reason or "").strip()
+    if not reason or not approved_by: raise FeeError("Reason and approver are required.")
     if charge_id is None: raise FeeError("Adjustments must target a specific monthly charge in this release.")
     with SessionLocal.begin() as db:
         assignment=db.get(StudentFeeAssignment,assignment_id)
         if not assignment: raise FeeError("Fee assignment not found.")
         charge,balance=_charge_balance(db,charge_id)
         if charge.student_fee_assignment_id!=assignment_id: raise FeeError("Charge does not belong to this assignment.")
+        posted_at=_now()
+        _check_not_closed_period(db, posted_at, "Fee adjustment")
+        _check_not_closed_period(db, charge.due_date, "Adjusted fee charge")
         if amount>balance: raise FeeError("Adjustment exceeds remaining balance.")
-        row=FeeAdjustment(student_fee_assignment_id=assignment_id,monthly_fee_charge_id=charge_id,adjustment_type=kind,amount=amount,reason=reason.strip(),approved_by=str(approved_by),created_at=_now())
-        db.add(row); db.add(AuditLog(student_id=assignment.student_id,action="FEE_ADJUSTMENT",changed_fields=f"type={kind}; amount={amount}; approver={approved_by}",action_date=_now().isoformat())); db.flush(); return row.id
+        row=FeeAdjustment(student_fee_assignment_id=assignment_id,monthly_fee_charge_id=charge_id,adjustment_type=kind,amount=amount,reason=reason,approved_by=str(approved_by),created_at=posted_at)
+        db.add(row); db.add(AuditLog(student_id=assignment.student_id,action="FEE_ADJUSTMENT",changed_fields=f"type={kind}; amount={amount}; approver={approved_by}; reason={reason}",action_date=posted_at.isoformat(),actor=str(approved_by))); db.flush(); return row.id
 
 def charge_status(charge_id):
     with SessionLocal() as db:
@@ -242,6 +272,7 @@ def void_payment(payment_id,actor=""):
         payment=db.get(Payment,payment_id)
         if not payment: raise FeeError("Payment not found.")
         if payment.is_void: return
+        _check_not_closed_period(db, payment.paid_at, "Payment reversal")
         payment.is_void=True
         db.add(AuditLog(student_id=payment.student_id,action="FEE_VOID",changed_fields=f"receipt={payment.receipt_no}; actor={actor}",action_date=_now().isoformat()))
 

@@ -1,0 +1,5 @@
+# AAMS Windows PyInstaller build dependency.
+# Exact closure with sha256 hashes: requirements/build.lock
+#   python -m pip install --require-hashes -r requirements/build.lock
+-r requirements.txt
+pyinstaller==6.22.3

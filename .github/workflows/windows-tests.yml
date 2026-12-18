@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10"]
+        python-version: ["3.11.9"]
     runs-on: ${{ matrix.os }}
     env:
       QT_QPA_PLATFORM: offscreen
@@ -23,11 +23,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install runtime and test dependencies
+      - name: Install locked dependencies (hash-verified)
         run: |
           python -m pip install --upgrade pip
-          python requirements.py --ai
-          python -m pip install pytest ruff
+          python -m pip install --require-hashes -r requirements/ai.lock
+          python -m pip install --require-hashes -r requirements/dev.lock
+          python -m pip check
       - name: Install Linux Qt system libraries
         if: runner.os == 'Linux'
         run: |
@@ -48,11 +49,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.10"
+          python-version: "3.11.9"
       - name: Install runtime and build dependencies
         run: |
           python -m pip install --upgrade pip
-          python requirements.py --build --ai
+          python -m pip install --require-hashes -r requirements/build.lock
+          python -m pip install --require-hashes -r requirements/ai.lock
+          python -m pip check
       - name: Windows smoke test (schema, integrity, hidden main window)
         run: python windows_smoke_test.py
       - name: Build EXE with PyInstaller

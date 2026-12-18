@@ -1,26 +1,56 @@
 # ADEEB MANAGEMENT SYSTEM (AMS)
 
 Offline-first Windows student, course, fee and finance management application.
-Target runtime: **Python 3.10.9** (Windows 10/11), SQLite, SQLAlchemy 2.x, PySide6, Pydantic 2.x, Pillow.
+Target runtime: **Python 3.11.9** (Windows 10/11 x64), SQLite, SQLAlchemy 2.1, PySide6 6.12, Pydantic 2.14, Pillow 11.3.
+All dependencies are pinned to exact versions and shipped as hash-verified lock files.
 
 The detailed operator guide («راهنمای سیستم») lives in [`README.py`](README.py) and is kept up to date with the application.
 
 ## Quick start (Windows)
 
+Requires **CPython 3.11.9** (64-bit). Install the pinned, hash-verified dependency set:
+
 ```bat
-python -m venv .venv
+py -3.11 -m venv .venv
 .venv\Scripts\activate
-python requirements.py
+python -m pip install --require-hashes -r requirements\runtime.lock
 python main.py
 ```
 
 ## Quick start (Linux/macOS development or CI)
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python requirements.py
+python3.11 -m venv .venv
+.venv/bin/python -m pip install --require-hashes -r requirements/dev.lock
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q
 ```
+
+## Dependencies (pinned and locked)
+
+| File | Purpose |
+| --- | --- |
+| `requirements.txt` | Runtime pins: `SQLAlchemy==2.1.10`, `PySide6==6.12.1`, `pydantic==2.14.4`, `pillow==11.3.0` |
+| `requirements-dev.txt` | Runtime + `pytest==9.2.0`, `ruff==0.17.8` (test/lint) |
+| `requirements-ai.txt` | Runtime + `smolagents[openai]==1.26.1` (AI assistant) |
+| `requirements-voice.txt` | Runtime + voice packages (`sounddevice`, `soundfile`, `faster-whisper`, `ollama`, `pyttsx3`) |
+| `requirements-build.txt` | Runtime + `pyinstaller==6.22.3` (Windows EXE build) |
+| `requirements/runtime.lock` | Full runtime closure (13 packages) with sha256 hashes |
+| `requirements/dev.lock` | Runtime + test/lint closure (19 packages) with sha256 hashes |
+| `requirements/ai.lock` | Runtime + AI closure (42 packages) with sha256 hashes |
+| `requirements/voice.lock` | Runtime + voice closure (44 packages) with sha256 hashes |
+| `requirements/build.lock` | Runtime + build closure (17 packages) with sha256 hashes |
+| `requirements/all.lock` | Everything above combined (49 packages) with sha256 hashes |
+
+Install the locked set with hash verification:
+
+```bash
+python -m pip install --require-hashes -r requirements/dev.lock    # dev/test
+python -m pip install --require-hashes -r requirements/runtime.lock # production runtime
+python -m pip check                                                # verify consistency
+```
+
+`requirements.py` is a convenience wrapper around the same exact pins
+(`python requirements.py --ai --voice --test --build`); it refuses Python older than 3.11.
 
 On Windows the database defaults to `%LOCALAPPDATA%\AdeebManagementSystem\ams.db`; elsewhere it
 defaults to `data/ams.db` in the project. Set `AMS_DATA_DIR` to choose another local folder.
@@ -104,7 +134,7 @@ Launch via the **AI Assistant** toolbar button in the main window. Everything ru
 native Python/PySide6 desktop application — no browser UI, JavaScript, Node.js, or web dashboard.
 
 - **AI engine (`app/ai/agent_factory.py`, `app/ai/assistant.py`)**: integrates Hugging Face
-  `smolagents` (`ToolCallingAgent`, installed via `python requirements.py --ai`). Supports local
+  `smolagents` (`ToolCallingAgent`, pinned in `requirements-ai.txt` / `requirements/ai.lock`). Supports local
   **Ollama** (loopback only), HTTPS **OpenAI-compatible** remote endpoints, and **Hugging Face**
   inference models, with graceful fallback when offline or unconfigured.
 - **Controlled tools (`app/ai/ai_tools.py`, `app/ai/tool_registry.py`)**: 28 narrowly scoped
@@ -138,10 +168,10 @@ native Python/PySide6 desktop application — no browser UI, JavaScript, Node.js
 ## Tests and verification
 
 ```bash
-python requirements.py --ai --voice --test
-.venv/bin/python -m pytest -q            # 147 tests: services, DB invariants, backup, i18n/theme, AI/security, GUI (offscreen)
+python -m pip install --require-hashes -r requirements/all.lock   # runtime + AI + dev test tools
+.venv/bin/python -m pytest -q            # full regression suite: services, DB invariants, financial-period guards, backup/restore, auth, audio preservation, dependency locks, i18n/theme, AI/security, GUI (offscreen)
 .venv/bin/ruff check app tests          # lint
-python -m compileall app main.py        # byte-compile check
+python -m compileall app main.py build_windows.py windows_smoke_test.py requirements.py  # byte-compile check
 ```
 
 Tests cover students, guardians, programs/courses/offerings, fees, finance, backup/restore, database
@@ -152,7 +182,7 @@ See `WINDOWS_TESTING_CHECKLIST.md` for the manual Windows 10 GUI/database/EXE ac
 ## Windows EXE build (must run on Windows)
 
 ```bat
-python requirements.py --build
+python -m pip install --require-hashes -r requirements\build.lock
 python windows_smoke_test.py
 python build_windows.py
 ```

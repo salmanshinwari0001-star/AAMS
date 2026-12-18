@@ -1,0 +1,5 @@
+# AAMS optional AI assistant dependencies (Phase 5).
+# Exact closure with sha256 hashes: requirements/ai.lock
+#   python -m pip install --require-hashes -r requirements/ai.lock
+-r requirements.txt
+smolagents[openai]==1.26.1

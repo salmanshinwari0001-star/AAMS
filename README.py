@@ -3,13 +3,15 @@ ADEEB MANAGEMENT SYSTEM (AMS)
 ============================
 
 Offline-first Windows student and fee management application. Target: Python
-3.10.9. Core storage is SQLite; ORM is SQLAlchemy 2.x; GUI is PySide6.
+3.11.9 (64-bit). Core storage is SQLite; ORM is SQLAlchemy 2.1; GUI is PySide6 6.12.
+Dependencies are pinned to exact versions in requirements*.txt and locked with
+sha256 hashes in requirements/*.lock.
 
 INSTALL AND RUN
 ---------------
-    python -m venv .venv
+    py -3.11 -m venv .venv
     .venv\\Scripts\\activate
-    python requirements.py
+    python -m pip install --require-hashes -r requirements\\runtime.lock
     python main.py
 
 On Windows the database defaults to `%LOCALAPPDATA%\\AdeebManagementSystem\\ams.db`,
@@ -67,8 +69,8 @@ TEACHER MANAGEMENT AVAILABLE
 
 WINDOWS BUILD AND SMOKE TEST
 ----------------------------
-On Windows 10/11, in the activated Python 3.10 venv:
-    python requirements.py --build
+On Windows 10/11, in the activated Python 3.11.9 venv:
+    python -m pip install --require-hashes -r requirements\\build.lock
     python windows_smoke_test.py
     python build_windows.py
 The executable is written to `dist\\AMS\\AMS.exe`. The build must run on

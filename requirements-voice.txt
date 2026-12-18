@@ -1,0 +1,9 @@
+# AAMS optional voice/microphone dependencies.
+# Exact closure with sha256 hashes: requirements/voice.lock
+#   python -m pip install --require-hashes -r requirements/voice.lock
+-r requirements.txt
+sounddevice==0.5.6
+soundfile==0.14.0
+faster-whisper==1.2.1
+ollama==0.6.5
+pyttsx3==2.99

@@ -1,0 +1,7 @@
+# AAMS dev/test dependencies (prod pins + lint/test tools).
+# Supported interpreter: CPython 3.11.9 (Windows 10/11 x64).
+# Exact closure with sha256 hashes: requirements/dev.lock
+#   python -m pip install --require-hashes -r requirements/dev.lock
+-r requirements.txt
+pytest==9.2.0
+ruff==0.17.8

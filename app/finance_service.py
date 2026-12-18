@@ -488,7 +488,7 @@ def close_financial_period(period_id: int, admin_id: int, actor: str | None = No
         digest = hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
         close = FinancialClose(period_id=period_id, admin_id=admin_id, closed_at=_now(),
             fee_income_minor=fees, refunds_minor=int(refunds), other_income_minor=int(incomes),
-            expenses_minor=int(expenses), salary_minor=int(salary), receivable_minor=0, payable_minor=0,
+            expenses_minor=int(expenses), salary_minor=int(salary), receivable_minor=receivable, payable_minor=payable,
             cash_minor=cash, bank_minor=bank, profit_loss_minor=pl, source_hash=digest)
         db.add(close); db.flush(); period.status = "CLOSED"
         _audit(db, "CLOSE_FINANCIAL_PERIOD", "financial_periods", period_id, actor, f"snapshot hash {digest}")

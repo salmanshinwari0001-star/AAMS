@@ -46,10 +46,8 @@ def _store_audio(source: Path, language: str | None) -> int:
     except OSError as exc:
         raise VoiceError("Could not read the selected audio file.") from exc
     if not size or size > MAX_AUDIO_BYTES:
-        source.unlink(missing_ok=True)
         raise VoiceError("Audio must be non-empty and no larger than 50 MB.")
     if language not in (None, "", *LANGUAGES):
-        source.unlink(missing_ok=True)
         raise VoiceError("Language must be Pashto (ps), Dari (fa), or English (en).")
     AUDIO_ROOT.mkdir(parents=True, exist_ok=True)
     destination = (AUDIO_ROOT / f"{uuid4().hex}{source.suffix.lower()}").resolve()

@@ -26,6 +26,7 @@ from app.academic_models import (
     TeacherAssignment,
 )
 from app.accounting_period_guard import require_open_accounting_period
+from app.auth_session import require_authenticated_administrator
 from app.database import SessionLocal
 from app.fee_models import (
     MonthlyFeeCharge,
@@ -430,6 +431,7 @@ def _paid_total(db, salary_id: int) -> int:
 
 
 def approve_salary(salary_id: int, admin_id: int, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     from app.academic_models import Administrator
 
     with SessionLocal.begin() as db:
@@ -449,6 +451,7 @@ def approve_salary(salary_id: int, admin_id: int, actor: str | None = None) -> N
 
 
 def void_salary(salary_id: int, reason: str, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     reason = (reason or "").strip()
     if not reason:
         raise PayrollError("A documented reason is required to void a salary.")
@@ -520,6 +523,7 @@ def decide_salary_adjustment(adjustment_id: int, decision: str, admin_id: int,
                              actor: str | None = None) -> None:
     from app.academic_models import Administrator
 
+    require_authenticated_administrator()
     decision = (decision or "").upper()
     if decision not in {"APPROVED", "REJECTED"}:
         raise PayrollError("Decision must be APPROVED or REJECTED.")
@@ -614,6 +618,7 @@ def reverse_salary_payment(salary_payment_id: int, reason: str, actor: str | Non
     A compensating IN cash movement restores the account balance. Returns the
     reversal cash movement id.
     """
+    require_authenticated_administrator()
     reason = (reason or "").strip()
     if not reason:
         raise PayrollError("A documented reason is required to reverse a salary payment.")

@@ -214,6 +214,25 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "Administrator username": {"ps": "د ادمین کارن نوم", "fa": "نام کاربری مدیر"},
     "Administrator password": {"ps": "د ادمین پټنوم", "fa": "رمز عبور مدیر"},
     "Administrator setup": {"ps": "ادمین تنظیم", "fa": "تنظیم مدیر"},
+    "Administrator sign in": {"ps": "د ادمین ننوتل", "fa": "ورود مدیر"},
+    "Confirm administrator password": {"ps": "د ادمین پټنوم تایید", "fa": "تأیید رمز عبور مدیر"},
+    "Create the single administrator account for this installation.": {
+        "ps": "د دې نصب لپاره یوازینی ادمین اکانت جوړ کړه.",
+        "fa": "حساب واحد مدیر را برای این نصب ایجاد کنید.",
+    },
+    "Sign in as administrator to open Adeeb Management System.": {
+        "ps": "د ادیب مدیریت سیستم د پرانیستلو لپاره د ادمین په توګه ننوځه.",
+        "fa": "برای باز کردن سیستم مدیریت ادیب به عنوان مدیر وارد شوید.",
+    },
+    "Administrator username is required.": {
+        "ps": "د ادمین کارن نوم اړین دی.",
+        "fa": "نام کاربری مدیر الزامی است.",
+    },
+    "Administrator password is required.": {
+        "ps": "د ادمین پټنوم اړین دی.",
+        "fa": "رمز عبور مدیر الزامی است.",
+    },
+    "Passwords do not match.": {"ps": "پټنومونه سره سمون نه لري.", "fa": "رمزهای عبور مطابقت ندارند."},
     "Password (minimum 8 characters)": {"ps": "پټنوم (لږ تر لږه ۸ توري)", "fa": "رمز عبور (حداقل ۸ حرف)"},
     "An administrator account already exists.": {"ps": "ادمین اکانت لا جوړ دی.", "fa": "حساب مدیر از قبل وجود دارد."},
     "Reopen closed month": {"ps": "بنده میاشت بیرته پرانیزه", "fa": "بازگشایی ماه بسته"},

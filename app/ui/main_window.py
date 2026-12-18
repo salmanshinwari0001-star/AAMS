@@ -606,6 +606,13 @@ def run():
     i18n.set_language(i18n.load_language())
     i18n.apply_language(app)
     app_theme.apply_theme(app, app_theme.load_theme())
+    # The main window is only created after the administrator has signed in
+    # (or completed first-run setup). Cancelling the dialog exits without
+    # opening the application, and a restart always asks again.
+    from app.ui.auth_dialog import authenticate_before_main_window
+
+    if not authenticate_before_main_window():
+        sys.exit(0)
     window = MainWindow()
     window.show()
     sys.exit(app.exec())

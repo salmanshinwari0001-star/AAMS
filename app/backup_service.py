@@ -476,6 +476,9 @@ def restore_backup(archive_path):
     Raises BackupError on any failure; the previous database and media are
     restored from the snapshot before the error is raised.
     """
+    from app.auth_session import require_authenticated_administrator
+
+    require_authenticated_administrator()
     archive_path = Path(archive_path)
     base = _data_dir()
     if not _restore_lock.acquire(blocking=False):

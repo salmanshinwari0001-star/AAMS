@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from app.academic_models import Administrator, Course
 from app.accounting_period_guard import require_open_accounting_period
 from app.administrator_service import authenticate_administrator
+from app.auth_session import require_authenticated_administrator
 from app.database import SessionLocal
 from app.fee_models import Payment, PaymentAllocation
 from app.finance_models import (
@@ -354,6 +355,7 @@ def record_other_income(category: str, amount, received_at: str, account_id: int
 
 
 def approve_refund(refund_id: int, account_id: int, admin_id: int, paid_at: str, allocations: list[tuple[int, str]], actor: str | None = None) -> None:
+    require_authenticated_administrator()
     try: when = datetime.fromisoformat(paid_at)
     except ValueError as exc: raise FinanceError("Refund date must be ISO format.") from exc
     with SessionLocal.begin() as db:
@@ -562,6 +564,7 @@ def close_financial_period(period_id: int, admin_id: int, actor: str | None = No
     A period reopened with administrator authorization gets a new generation
     snapshot (1, 2, ...) without altering earlier snapshots.
     """
+    require_authenticated_administrator()
     with SessionLocal.begin() as db:
         period = _current_period(db, period_id)
         if period.status != "REVIEW":
@@ -601,8 +604,15 @@ def close_financial_period(period_id: int, admin_id: int, actor: str | None = No
 
 
 def close_financial_period_authorized(period_id: int, username: str, password: str) -> int:
-    """Authenticate the single administrator, then close the period under review."""
+    """Authenticate the single administrator, then close the period under review.
+
+    Supplying valid administrator credentials IS the authorization for this
+    call, so the verified identity is used as the session for the close.
+    """
+    from app import auth_session
+
     admin = authenticate_administrator(username, password, action="CLOSE_FINANCIAL_PERIOD_FAILED")
+    auth_session.session._identity = admin  # authorized by the credentials just verified
     return close_financial_period(period_id, admin.admin_id, actor=admin.username)
 
 
@@ -617,7 +627,10 @@ def reopen_financial_period(period_id: int, username: str, password: str, reason
     reason = (reason or "").strip()
     if not reason:
         raise FinanceError("A documented reason is required to reopen a closed financial period.")
+    from app import auth_session
+
     admin = authenticate_administrator(username, password, action="REOPEN_FINANCIAL_PERIOD_FAILED")
+    auth_session.session._identity = admin  # authorized by the credentials just verified
     with SessionLocal.begin() as db:
         period = _current_period(db, period_id)
         if period.status != "CLOSED":
@@ -743,8 +756,13 @@ def post_financial_correction(target_type: str, target_id: int, ledger: str, amo
     admin_id = None
     actor = approver
     if username is not None or password is not None:
+        from app import auth_session
+
         admin = authenticate_administrator(username or "", password or "", action="POST_FINANCIAL_CORRECTION_FAILED")
+        auth_session.session._identity = admin  # authorized by the credentials just verified
         admin_id, actor = admin.admin_id, admin.username
+    else:
+        require_authenticated_administrator()
     with SessionLocal.begin() as db:
         posting_period = _open_posting_period(db, posted_on)
         original_amount, _source_date, closed_period_id = _target_original_amount(db, target_type, target_id, ledger)
@@ -998,6 +1016,7 @@ def list_expenses(
 
 
 def approve_expense(expense_id: int, admin_id: int | None = None, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     with SessionLocal.begin() as db:
         expense = db.get(Expense, expense_id)
         if not expense:
@@ -1013,6 +1032,7 @@ def approve_expense(expense_id: int, admin_id: int | None = None, actor: str | N
 
 
 def void_expense(expense_id: int, reason: str, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     reason = (reason or "").strip()
     if not reason:
         raise FinanceError("A documented reason is required to void an expense.")
@@ -1064,6 +1084,7 @@ def list_other_income(
 
 
 def void_other_income(income_id: int, reason: str, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     reason = (reason or "").strip()
     if not reason:
         raise FinanceError("A documented reason is required to void an income record.")
@@ -1207,6 +1228,7 @@ def list_refunds(status: str | None = None) -> list[dict]:
 
 
 def reject_refund(refund_id: int, reason: str, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     reason = (reason or "").strip()
     if not reason:
         raise FinanceError("A documented reason is required to reject a refund.")

@@ -14,6 +14,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 
+from app.administrator_service import AdministratorIdentity
 from app.ai import conversation_service as conv
 from app.ai.ai_security import (
     AISecurityError,
@@ -200,6 +201,12 @@ def approve_and_execute(
         )
         raise ApprovalError(str(exc)) from exc
 
+    if item["permission"] == "admin_write" and admin_id is not None:
+        from app import auth_session
+
+        # The administrator credentials were verified above; the privileged
+        # service call that runs next is authorized by that verified identity.
+        auth_session.session._identity = AdministratorIdentity(admin_id=int(admin_id), username=actor)
     safe_note = redact_secrets(note)[:500]
     now = _now()
     with closing(conv._connect()) as conn:

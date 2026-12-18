@@ -24,6 +24,60 @@ PBKDF2_ITERATIONS = 200_000
 PASSWORD_MIN_LENGTH = 8
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_MINUTES = 15
+# Configurable key/value settings stored in app_settings.
+LOCKOUT_SETTING_ATTEMPTS = "security.lockout.max_failed_attempts"
+LOCKOUT_SETTING_MINUTES = "security.lockout.minutes"
+
+
+def _setting_int(db, key: str, default: int, *, minimum: int = 1, maximum: int = 1000) -> int:
+    from app.models import AppSetting
+
+    try:
+        raw = db.get(AppSetting, key)
+        if raw is None:
+            return default
+        value = int(str(raw.value).strip())
+    except (ValueError, TypeError, OSError):
+        return default
+    return max(minimum, min(maximum, value))
+
+
+def security_policy(db=None) -> tuple[int, int]:
+    """Return the configured (max_failed_attempts, lockout_minutes) policy.
+
+    Defaults to MAX_FAILED_ATTEMPTS / LOCKOUT_MINUTES when no explicit policy
+    is stored in ``app_settings``.
+    """
+    if db is not None:
+        return (
+            _setting_int(db, LOCKOUT_SETTING_ATTEMPTS, MAX_FAILED_ATTEMPTS, minimum=1, maximum=50),
+            _setting_int(db, LOCKOUT_SETTING_MINUTES, LOCKOUT_MINUTES, minimum=1, maximum=1440),
+        )
+    with SessionLocal() as local:
+        return (
+            _setting_int(local, LOCKOUT_SETTING_ATTEMPTS, MAX_FAILED_ATTEMPTS, minimum=1, maximum=50),
+            _setting_int(local, LOCKOUT_SETTING_MINUTES, LOCKOUT_MINUTES, minimum=1, maximum=1440),
+        )
+
+
+def set_security_policy(max_failed_attempts: int, lockout_minutes: int, actor: str | None = None) -> None:
+    """Persist the failed-login limit and lockout duration in app_settings."""
+    from app.models import AppSetting
+
+    attempts = int(max_failed_attempts)
+    minutes = int(lockout_minutes)
+    if not 1 <= attempts <= 50:
+        raise AdministrationError("Failed-login limit must be between 1 and 50.")
+    if not 1 <= minutes <= 1440:
+        raise AdministrationError("Lockout duration must be between 1 and 1440 minutes.")
+    with SessionLocal.begin() as db:
+        for key, value in ((LOCKOUT_SETTING_ATTEMPTS, attempts), (LOCKOUT_SETTING_MINUTES, minutes)):
+            row = db.get(AppSetting, key)
+            if row is None:
+                db.add(AppSetting(key=key, value=str(value)))
+            else:
+                row.value = str(value)
+        _audit(db, "SET_SECURITY_POLICY", f"max_failed_attempts={attempts}; lockout_minutes={minutes}", actor)
 
 
 class AdministrationError(ValueError):
@@ -114,9 +168,10 @@ def _is_locked(admin: Administrator) -> bool:
 
 
 def _record_failed_attempt(db, admin: Administrator, failed_action: str) -> None:
+    max_attempts, lockout_minutes = security_policy(db)
     admin.failed_attempts = (admin.failed_attempts or 0) + 1
-    if admin.failed_attempts >= MAX_FAILED_ATTEMPTS:
-        admin.locked_until = (_now() + timedelta(minutes=LOCKOUT_MINUTES)).isoformat()
+    if admin.failed_attempts >= max_attempts:
+        admin.locked_until = (_now() + timedelta(minutes=lockout_minutes)).isoformat()
     _audit(db, failed_action, f"failed attempts={admin.failed_attempts}", admin.username)
 
 
@@ -172,7 +227,10 @@ def authenticate_administrator(username: str, password: str, *, action: str = "A
         if _is_locked(admin):
             with SessionLocal.begin() as audit_db:
                 _audit(audit_db, action, "locked administrator account attempted", username)
-            raise AdministrationError("Administrator account is temporarily locked after failed sign-in attempts.")
+            raise AdministrationError(
+                "Administrator account is temporarily locked after failed sign-in attempts; "
+                f"try again after {admin.locked_until}."
+            )
         if not verify_password(password, admin.password_hash):
             with SessionLocal.begin() as audit_db:
                 failed = get_administrator(audit_db)

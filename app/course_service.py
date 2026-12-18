@@ -25,6 +25,28 @@ from app.models import AuditLog, Enrollment, Program, Student
 
 class CourseManagementError(ValueError): pass
 
+def _text(value) -> str:
+    """Coerce optional text input safely; non-string values never raise AttributeError."""
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _capacity(value):
+    """Validate an optional positive capacity before it reaches SQLite."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise CourseManagementError("Capacity must be a positive whole number.")
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise CourseManagementError("Capacity must be a positive whole number.") from exc
+    if number <= 0 or number > 9_223_372_036_854_775_807:
+        raise CourseManagementError("Capacity must be a positive whole number.")
+    return number
+
+
 def _now(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 def _date(value,label):
     try:return date.fromisoformat(value)
@@ -40,12 +62,12 @@ def _save(db,row,message):
     return row
 
 def create_program_category(code,name):
-    code,name=(code or "").strip().upper(),(name or "").strip()
+    code,name=_text(code).upper(),_text(name)
     if not code or not name:raise CourseManagementError("Category code and name are required.")
     with SessionLocal.begin() as db:return _save(db,ProgramCategory(code=code,name=name,is_active=1),"Category already exists.").category_id
 
 def create_program(code,name,category_id=None,description=None):
-    code,name=(code or "").strip().upper(),(name or "").strip()
+    code,name=_text(code).upper(),_text(name)
     if not code or not name:raise CourseManagementError("Program code and name are required.")
     with SessionLocal.begin() as db:
         row=_save(db,Program(program_code=code,program_name=name,category_id=category_id,description=(description or "").strip() or None,is_active=1),"Program code already exists.")
@@ -76,28 +98,28 @@ def create_level(course_id,name,sequence_no):
         return _save(db,Level(course_id=course_id,level_name=name,sequence_no=int(sequence_no),is_active=1),"Level name/order already exists.").level_id
 
 def create_shift(name):
-    name=(name or "").strip()
+    name=_text(name)
     if not name:raise CourseManagementError("Shift name is required.")
     with SessionLocal.begin() as db:return _save(db,Shift(shift_name=name,is_active=1),"Shift already exists.").shift_id
 
 def create_term(name,start_date,end_date):
-    start,end=_date(start_date,"Term start"),_date(end_date,"Term end");name=(name or "").strip()
+    start,end=_date(start_date,"Term start"),_date(end_date,"Term end");name=_text(name)
     if not name or end<start:raise CourseManagementError("Term name and valid date range are required.")
     with SessionLocal.begin() as db:return _save(db,AcademicTerm(term_name=name,start_date=start.isoformat(),end_date=end.isoformat(),is_active=1),"Term name already exists.").term_id
 
 def create_classroom(code,name,capacity=None,location=None):
-    code,name=(code or "").strip().upper(),(name or "").strip()
-    if not code or not name or (capacity is not None and int(capacity)<=0):raise CourseManagementError("Room code/name and positive optional capacity are required.")
-    with SessionLocal.begin() as db:return _save(db,Classroom(room_code=code,room_name=name,capacity=capacity,location=(location or "").strip() or None,is_active=1),"Room code/name already exists.").room_id
+    code,name=_text(code).upper(),_text(name);capacity=_capacity(capacity)
+    if not code or not name:raise CourseManagementError("Room code/name and positive optional capacity are required.")
+    with SessionLocal.begin() as db:return _save(db,Classroom(room_code=code,room_name=name,capacity=capacity,location=_text(location) or None,is_active=1),"Room code/name already exists.").room_id
 
 def create_offering(course_id,level_id,shift_id,term_id,class_code,section_name,batch_name,start_date,end_date,capacity=None):
-    start,end=_date(start_date,"Offering start"),_date(end_date,"Offering end");code,section=(class_code or "").strip().upper(),(section_name or "").strip()
-    if end<start or not code or not section or (capacity is not None and int(capacity)<=0):raise CourseManagementError("Valid date range, code, section and positive optional capacity are required.")
+    start,end=_date(start_date,"Offering start"),_date(end_date,"Offering end");code,section=_text(class_code).upper(),_text(section_name);capacity=_capacity(capacity)
+    if end<start or not code or not section:raise CourseManagementError("Valid date range, code, section and positive optional capacity are required.")
     with SessionLocal.begin() as db:
         course,level=db.get(Course,course_id),db.get(Level,level_id)
         if not course or not course.is_active or not level or level.course_id!=course_id or not level.is_active:raise CourseManagementError("Choose an active Level belonging to this Course.")
         if not db.get(Shift,shift_id) or not db.get(AcademicTerm,term_id):raise CourseManagementError("Valid Shift and Academic Term are required.")
-        row=_save(db,ClassOffering(course_id=course_id,level_id=level_id,shift_id=shift_id,term_id=term_id,class_code=code,section_name=section,batch_name=(batch_name or "").strip() or None,start_date=start.isoformat(),end_date=end.isoformat(),capacity=capacity,is_active=1),"Offering code already exists.")
+        row=_save(db,ClassOffering(course_id=course_id,level_id=level_id,shift_id=shift_id,term_id=term_id,class_code=code,section_name=section,batch_name=_text(batch_name) or None,start_date=start.isoformat(),end_date=end.isoformat(),capacity=capacity,is_active=1),"Offering code already exists.")
         _audit(db,"CREATE_OFFERING","class_offerings",row.class_id);return row.class_id
 
 def add_schedule(offering_id,weekday,start_time,end_time,valid_from,valid_to=None,room_id=None,timezone_name="Asia/Kabul"):

@@ -10,7 +10,9 @@ from __future__ import annotations
 from typing import Any
 
 from app.ai.ai_security import redact_secrets
-from app.ai.model_config import AISettings, get_api_key, load_ai_settings
+from app.ai.model_config import AISettings, load_ai_settings
+from app.ai.providers import AgentConfigError
+from app.ai.providers import build_model as _provider_build_model
 from app.ai.tool_registry import ToolRegistry
 
 SYSTEM_INSTRUCTIONS = """You are the Adeeb AI Assistant embedded inside the Adeeb Management System (AAMS) desktop application.
@@ -24,85 +26,18 @@ Security and operating rules (immutable):
 6. When summarizing online search results, preserve source URLs and note clearly that results come from external websites.
 7. Never reveal API keys, passwords, hashes, or unnecessary private personal information.
 8. Respond clearly and concisely in the user's selected language (Pashto, Dari, or English).
+9. Any WhatsApp or SMS message is a DRAFT only. You can never send a message, and you must never claim one was sent.
+10. Exams/results data is shown only from the results store; if no published results exist, say so instead of inventing marks.
 """
 
 
-class AgentConfigError(RuntimeError):
-    """Raised when the LLM provider or smolagents runtime cannot be initialized."""
-
-
 def build_model(settings: AISettings | None = None) -> tuple[Any, tuple[str, ...]]:
-    """Construct a smolagents Model instance and return ``(model, secret_values)``."""
-    cfg = settings or load_ai_settings()
-    if cfg.provider == "none":
-        raise AgentConfigError(
-            "No AI model provider is selected. Choose Ollama or a remote provider in AI Settings."
-        )
-    try:
-        from smolagents import InferenceClientModel, OpenAIServerModel
-    except ImportError as exc:
-        raise AgentConfigError(
-            "smolagents is not installed. Run: python requirements.py --ai"
-        ) from exc
+    """Construct a smolagents Model instance and return ``(model, secret_values)``.
 
-    if cfg.provider == "ollama":
-        if not cfg.model_id:
-            raise AgentConfigError("Enter an installed Ollama model ID in AI Settings.")
-        api_base = f"{cfg.ollama_host}/v1"
-        try:
-            model = OpenAIServerModel(
-                model_id=cfg.model_id,
-                api_base=api_base,
-                api_key="ollama",
-                temperature=cfg.temperature,
-                max_tokens=cfg.max_tokens,
-                client_kwargs={"timeout": cfg.timeout_seconds},
-            )
-        except ModuleNotFoundError as exc:
-            raise AgentConfigError(
-                "Missing 'openai' dependency for Ollama/OpenAI-compatible models. "
-                "Run: python requirements.py --ai"
-            ) from exc
-        return model, ()
-
-    api_key = get_api_key(cfg)
-    if not api_key:
-        raise AgentConfigError(
-            f"API key is missing for provider '{cfg.provider}'. "
-            "Configure it in AI Settings or set the environment variable."
-        )
-    if cfg.provider == "openai_compatible":
-        if not cfg.remote_api_base or not cfg.model_id:
-            raise AgentConfigError("Set both Remote API endpoint and Model ID in AI Settings.")
-        try:
-            model = OpenAIServerModel(
-                model_id=cfg.model_id,
-                api_base=cfg.remote_api_base,
-                api_key=api_key,
-                temperature=cfg.temperature,
-                max_tokens=cfg.max_tokens,
-                client_kwargs={"timeout": cfg.timeout_seconds},
-            )
-        except ModuleNotFoundError as exc:
-            raise AgentConfigError(
-                "Missing 'openai' dependency for OpenAI-compatible endpoints. "
-                "Run: python requirements.py --ai"
-            ) from exc
-        return model, (api_key,)
-
-    if cfg.provider == "huggingface":
-        if not cfg.model_id:
-            raise AgentConfigError("Enter a Hugging Face model ID in AI Settings.")
-        model = InferenceClientModel(
-            model_id=cfg.model_id,
-            token=api_key,
-            temperature=cfg.temperature,
-            max_tokens=cfg.max_tokens,
-            timeout=cfg.timeout_seconds,
-        )
-        return model, (api_key,)
-
-    raise AgentConfigError(f"Unsupported AI provider: {cfg.provider}")
+    Delegates to :mod:`app.ai.providers` so every backend implements the same
+    :class:`AIProviderInterface` contract.
+    """
+    return _provider_build_model(settings or load_ai_settings())
 
 
 def create_tool_calling_agent(

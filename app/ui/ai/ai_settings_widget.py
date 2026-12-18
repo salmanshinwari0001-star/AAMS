@@ -77,6 +77,24 @@ class AISettingsWidget(QWidget):
         self.tts_rate_spin.setRange(80, 300)
         self.write_prop_check = QCheckBox()
 
+        # --- Phase 5: privacy approval, WhatsApp integration, retention ---
+        self.privacy_check = QCheckBox()
+        self.whatsapp_provider_combo = QComboBox()
+        for val in ("draft_only", "meta_cloud"):
+            self.whatsapp_provider_combo.addItem(val, val)
+        self.whatsapp_phone_id_in = QLineEdit()
+        self.whatsapp_token_in = QLineEdit()
+        self.whatsapp_token_in.setEchoMode(QLineEdit.Password)
+        self.whatsapp_token_status = QLabel()
+        self.whatsapp_sender_in = QLineEdit()
+        self.whatsapp_enabled_check = QCheckBox()
+        self.conv_retention_spin = QSpinBox()
+        self.conv_retention_spin.setRange(1, 3650)
+        self.audit_retention_spin = QSpinBox()
+        self.audit_retention_spin.setRange(30, 3650)
+        self.purge_btn = QPushButton()
+        self.purge_btn.clicked.connect(self.purge_history)
+
         self.labels: dict[str, QLabel] = {}
         rows = [
             ("Model provider", self.provider_combo),
@@ -95,6 +113,13 @@ class AISettingsWidget(QWidget):
             ("Speech language", self.stt_lang_combo),
             ("TTS engine", self.tts_engine_combo),
             ("TTS rate", self.tts_rate_spin),
+            ("WhatsApp Business provider", self.whatsapp_provider_combo),
+            ("WhatsApp phone number ID", self.whatsapp_phone_id_in),
+            ("WhatsApp access token", self.whatsapp_token_in),
+            ("WhatsApp token status", self.whatsapp_token_status),
+            ("WhatsApp sender label", self.whatsapp_sender_in),
+            ("Conversation retention (days)", self.conv_retention_spin),
+            ("Audit retention (days)", self.audit_retention_spin),
         ]
         for key, widget in rows:
             lbl = QLabel()
@@ -105,6 +130,8 @@ class AISettingsWidget(QWidget):
                 form.addRow(lbl, widget)
         form.addRow("", self.web_enabled_check)
         form.addRow("", self.write_prop_check)
+        form.addRow("", self.privacy_check)
+        form.addRow("", self.whatsapp_enabled_check)
         root.addLayout(form)
 
         self.status_label = QLabel()
@@ -118,7 +145,7 @@ class AISettingsWidget(QWidget):
         self.test_btn.clicked.connect(self.test_connection)
         self.reset_btn = QPushButton()
         self.reset_btn.clicked.connect(self.reset_defaults)
-        for btn in (self.save_btn, self.test_btn, self.reset_btn):
+        for btn in (self.save_btn, self.test_btn, self.reset_btn, self.purge_btn):
             btns.addWidget(btn)
         btns.addStretch(1)
         root.addLayout(btns)
@@ -132,6 +159,9 @@ class AISettingsWidget(QWidget):
             lbl.setText(i18n.t(key))
         self.web_enabled_check.setText(i18n.t("Enable online web search"))
         self.write_prop_check.setText(i18n.t("Allow AI write proposals (always require approval)"))
+        self.privacy_check.setText(i18n.t("Allow data sharing with external AI provider"))
+        self.whatsapp_enabled_check.setText(i18n.t("Enable WhatsApp provider"))
+        self.purge_btn.setText(i18n.t("Purge expired history"))
         self.browse_stt_btn.setText(i18n.t("Browse…"))
         self.save_btn.setText(i18n.t("Save settings"))
         self.test_btn.setText(i18n.t("Test connection"))
@@ -158,6 +188,18 @@ class AISettingsWidget(QWidget):
         key = mc.get_api_key(cfg)
         self.api_key_status.setText(mc.mask_secret(key) or i18n.t("Not configured"))
         self.api_key_in.clear()
+        self.privacy_check.setChecked(bool(cfg.external_provider_approved))
+        self.whatsapp_provider_combo.setCurrentIndex(
+            max(0, self.whatsapp_provider_combo.findData(cfg.whatsapp_provider))
+        )
+        self.whatsapp_phone_id_in.setText(cfg.whatsapp_phone_number_id)
+        self.whatsapp_sender_in.setText(cfg.whatsapp_sender_label)
+        self.whatsapp_enabled_check.setChecked(bool(cfg.whatsapp_enabled))
+        wa_token = mc.get_whatsapp_token(cfg)
+        self.whatsapp_token_status.setText(mc.mask_secret(wa_token) or i18n.t("Not configured"))
+        self.whatsapp_token_in.clear()
+        self.conv_retention_spin.setValue(int(cfg.ai_conversation_retention_days))
+        self.audit_retention_spin.setValue(int(cfg.ai_audit_retention_days))
 
     def browse_stt_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, i18n.t("Choose local Whisper model folder"))
@@ -183,6 +225,13 @@ class AISettingsWidget(QWidget):
             tts_rate=self.tts_rate_spin.value(),
             ui_language=i18n.get_language(),
             allow_write_proposals=self.write_prop_check.isChecked(),
+            external_provider_approved=self.privacy_check.isChecked(),
+            whatsapp_provider=self.whatsapp_provider_combo.currentData(),
+            whatsapp_phone_number_id=self.whatsapp_phone_id_in.text().strip(),
+            whatsapp_sender_label=self.whatsapp_sender_in.text().strip(),
+            whatsapp_enabled=self.whatsapp_enabled_check.isChecked(),
+            ai_conversation_retention_days=self.conv_retention_spin.value(),
+            ai_audit_retention_days=self.audit_retention_spin.value(),
         )
 
     def save_settings(self) -> None:
@@ -192,6 +241,9 @@ class AISettingsWidget(QWidget):
             entered_key = self.api_key_in.text().strip()
             if entered_key:
                 mc.save_api_key(cfg.provider, entered_key)
+            entered_wa_token = self.whatsapp_token_in.text().strip()
+            if entered_wa_token:
+                mc.save_whatsapp_token(entered_wa_token)
             self.load_from_disk()
             self.status_label.setText(i18n.t("AI settings saved."))
             self.settings_saved.emit()
@@ -211,6 +263,30 @@ class AISettingsWidget(QWidget):
         self._worker.succeeded.connect(lambda res: self.status_label.setText(res["message"]))
         self._worker.failed.connect(lambda err: self.status_label.setText(err))
         self._worker.start()
+
+    def purge_history(self) -> None:
+        """Delete expired AI conversation/tool-activity rows (approval/audit rows are kept)."""
+        if QMessageBox.question(
+            self, i18n.t("Purge expired history"),
+            i18n.t("Delete AI conversation history and tool activity older than the retention "
+                   "window? Approval and audit records are never deleted."),
+        ) != QMessageBox.Yes:
+            return
+        try:
+            from app.ai import conversation_service as conv
+
+            result = conv.purge_expired_history(
+                conversation_days=self.conv_retention_spin.value(),
+                activity_days=self.audit_retention_spin.value(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, i18n.t("Cannot complete action"), str(exc))
+            return
+        self.status_label.setText(
+            i18n.t("Purged expired AI history.")
+            + f" conversations={result.get('conversations', 0)} messages={result.get('messages', 0)} "
+              f"activity={result.get('tool_activity', 0)}"
+        )
 
     def reset_defaults(self) -> None:
         if QMessageBox.question(

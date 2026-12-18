@@ -37,6 +37,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _loads_or(value: str | None, default: Any) -> Any:
+    """Parse persisted JSON, falling back to ``default`` on corrupt rows."""
+    if not value:
+        return default
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if isinstance(parsed, type(default)) else default
+
+
 def _connect() -> sqlite3.Connection:
     path = get_ai_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -115,9 +126,51 @@ def init_ai_db() -> Path:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS ai_tool_executions (
+                execution_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id INTEGER,
+                actor_administrator_id INTEGER,
+                tool_name TEXT NOT NULL,
+                action_category TEXT NOT NULL,
+                permission TEXT,
+                target_entity_type TEXT,
+                target_entity_id TEXT,
+                arguments_fingerprint TEXT,
+                parameters TEXT,
+                status TEXT NOT NULL,
+                approval_status TEXT,
+                approval_id INTEGER,
+                error_code TEXT,
+                duration_ms INTEGER,
+                created_at TEXT NOT NULL,
+                completed_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_execution_audit (
+                audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                execution_id INTEGER,
+                conversation_id INTEGER,
+                actor_administrator_id INTEGER,
+                tool_name TEXT,
+                action_category TEXT NOT NULL,
+                target_entity_type TEXT,
+                target_entity_id TEXT,
+                status TEXT NOT NULL,
+                approval_status TEXT,
+                error_code TEXT,
+                detail TEXT,
+                created_at TEXT NOT NULL,
+                completed_at TEXT,
+                FOREIGN KEY (execution_id) REFERENCES ai_tool_executions(execution_id) ON DELETE SET NULL
+            );
+
             CREATE INDEX IF NOT EXISTS ix_ai_messages_conv ON ai_messages(conversation_id, message_id);
             CREATE INDEX IF NOT EXISTS ix_ai_approvals_status ON ai_approvals(status, approval_id);
             CREATE INDEX IF NOT EXISTS ix_ai_activity_created ON ai_activity_logs(created_at DESC);
+            CREATE INDEX IF NOT EXISTS ix_ai_tool_exec_conv ON ai_tool_executions(conversation_id, execution_id);
+            CREATE INDEX IF NOT EXISTS ix_ai_tool_exec_tool ON ai_tool_executions(tool_name, created_at DESC);
+            CREATE INDEX IF NOT EXISTS ix_ai_exec_audit_created ON ai_execution_audit(created_at DESC);
+            CREATE INDEX IF NOT EXISTS ix_ai_exec_audit_tool ON ai_execution_audit(tool_name, created_at DESC);
             """
         )
         conn.commit()
@@ -227,8 +280,8 @@ def get_messages(conversation_id: int) -> list[dict[str, Any]]:
         result = []
         for row in rows:
             item = dict(row)
-            item["sources"] = json.loads(item.pop("sources_json") or "[]")
-            item["tool_calls"] = json.loads(item.pop("tool_calls_json") or "[]")
+            item["sources"] = _loads_or(item.pop("sources_json"), [])
+            item["tool_calls"] = _loads_or(item.pop("tool_calls_json"), [])
             result.append(item)
         return result
 
@@ -313,3 +366,234 @@ def list_voice_history(limit: int = 100) -> list[dict[str, Any]]:
             (int(limit),),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+# --------------------------------------------------------------------------- Task 9 entities
+def record_tool_execution(
+    *,
+    tool_name: str,
+    action_category: str,
+    status: str,
+    conversation_id: int | None = None,
+    actor_administrator_id: int | None = None,
+    permission: str | None = None,
+    target_entity_type: str | None = None,
+    target_entity_id: str | None = None,
+    arguments_fingerprint: str | None = None,
+    parameters: dict[str, Any] | None = None,
+    approval_status: str | None = None,
+    approval_id: int | None = None,
+    error_code: str | None = None,
+    duration_ms: int | None = None,
+    detail: str | None = None,
+) -> int:
+    """Persist an AIToolExecution row and a matching AIExecutionAudit row.
+
+    Only a redacted, allow-listed ``parameters`` snapshot is stored: raw query
+    text is replaced by its fingerprint to avoid keeping unnecessary personal
+    data in the audit trail.
+    """
+    init_ai_db()
+    now = _now()
+    safe_parameters = None
+    if parameters:
+        safe_parameters = redact_secrets(json.dumps(parameters, ensure_ascii=False, default=str))[:2000]
+    safe_detail = redact_secrets(detail)[:1000] if detail else None
+    with closing(_connect()) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO ai_tool_executions(
+                conversation_id, actor_administrator_id, tool_name, action_category,
+                permission, target_entity_type, target_entity_id, arguments_fingerprint,
+                parameters, status, approval_status, approval_id, error_code,
+                duration_ms, created_at, completed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                conversation_id, actor_administrator_id, tool_name, action_category,
+                permission, target_entity_type, target_entity_id, arguments_fingerprint,
+                safe_parameters, status, approval_status, approval_id, error_code,
+                duration_ms, now, None if status in {"QUEUED", "PENDING", "RUNNING"} else now,
+            ),
+        )
+        execution_id = int(cur.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO ai_execution_audit(
+                execution_id, conversation_id, actor_administrator_id, tool_name,
+                action_category, target_entity_type, target_entity_id, status,
+                approval_status, error_code, detail, created_at, completed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                execution_id, conversation_id, actor_administrator_id, tool_name,
+                action_category, target_entity_type, target_entity_id, status,
+                approval_status, error_code, safe_detail, now,
+                None if status in {"QUEUED", "PENDING", "RUNNING"} else now,
+            ),
+        )
+        conn.commit()
+        return execution_id
+
+
+def complete_tool_execution(
+    execution_id: int,
+    *,
+    status: str,
+    approval_status: str | None = None,
+    approval_id: int | None = None,
+    error_code: str | None = None,
+    detail: str | None = None,
+    action_category: str | None = None,
+) -> None:
+    """Mark an existing tool execution (and its audit row) complete."""
+    init_ai_db()
+    now = _now()
+    safe_detail = redact_secrets(detail)[:1000] if detail else None
+    with closing(_connect()) as conn:
+        conn.execute(
+            "UPDATE ai_tool_executions SET status = ?, approval_status = COALESCE(?, approval_status), "
+            "approval_id = COALESCE(?, approval_id), error_code = COALESCE(?, error_code), "
+            "completed_at = ? WHERE execution_id = ?",
+            (status, approval_status, approval_id, error_code, now, int(execution_id)),
+        )
+        conn.execute(
+            "INSERT INTO ai_execution_audit(execution_id, conversation_id, actor_administrator_id, "
+            "tool_name, action_category, target_entity_type, target_entity_id, status, approval_status, "
+            "error_code, detail, created_at, completed_at) "
+            "SELECT execution_id, conversation_id, actor_administrator_id, tool_name, "
+            "COALESCE(?, action_category), target_entity_type, target_entity_id, ?, ?, ?, ?, ?, ? "
+            "FROM ai_tool_executions WHERE execution_id = ?",
+            (
+                action_category, status, approval_status, error_code, safe_detail, now, now,
+                int(execution_id),
+            ),
+        )
+        conn.commit()
+
+
+def mark_approval_executed(*, approval_id: int, actor_administrator_id: int | None = None,
+                           confirmed_by: str) -> int:
+    """Update the original QUEUED execution row to EXECUTED after human approval."""
+    init_ai_db()
+    now = _now()
+    detail = redact_secrets(f"approval_id={approval_id} confirmed_by={confirmed_by}")[:1000]
+    with closing(_connect()) as conn:
+        cur = conn.execute(
+            "UPDATE ai_tool_executions SET status = 'EXECUTED', approval_status = 'APPROVED', "
+            "actor_administrator_id = COALESCE(?, actor_administrator_id), completed_at = ?, "
+            "error_code = NULL WHERE approval_id = ? AND status IN ('QUEUED', 'PENDING')",
+            (actor_administrator_id, now, int(approval_id)),
+        )
+        changed = cur.rowcount or 0
+        conn.commit()
+    if not changed:
+        record_tool_execution(
+            tool_name=f"approval:{approval_id}", action_category="APPROVAL", status="EXECUTED",
+            actor_administrator_id=actor_administrator_id, approval_status="APPROVED",
+            approval_id=approval_id, detail=detail,
+        )
+    else:
+        with closing(_connect()) as conn:
+            conn.execute(
+                "INSERT INTO ai_execution_audit(execution_id, conversation_id, actor_administrator_id, "
+                "tool_name, action_category, target_entity_type, target_entity_id, status, "
+                "approval_status, error_code, detail, created_at, completed_at) "
+                "SELECT execution_id, conversation_id, COALESCE(?, actor_administrator_id), tool_name, "
+                "action_category, target_entity_type, target_entity_id, 'EXECUTED', 'APPROVED', NULL, ?, ?, ? "
+                "FROM ai_tool_executions WHERE approval_id = ? ORDER BY execution_id DESC LIMIT 1",
+                (actor_administrator_id, detail, now, now, int(approval_id)),
+            )
+            conn.commit()
+    return changed
+
+
+def list_tool_executions(limit: int = 100, conversation_id: int | None = None) -> list[dict[str, Any]]:
+    init_ai_db()
+    with closing(_connect()) as conn:
+        if conversation_id is None:
+            rows = conn.execute(
+                "SELECT * FROM ai_tool_executions ORDER BY execution_id DESC LIMIT ?", (int(limit),)
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM ai_tool_executions WHERE conversation_id = ? ORDER BY execution_id DESC LIMIT ?",
+                (int(conversation_id), int(limit)),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def list_execution_audit(limit: int = 200) -> list[dict[str, Any]]:
+    init_ai_db()
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT * FROM ai_execution_audit ORDER BY audit_id DESC LIMIT ?", (int(limit),)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+# --------------------------------------------------------------------------- retention policy
+def retention_policy() -> dict[str, Any]:
+    """Describe the data-retention policy for the local AI assistant database.
+
+    * Conversation transcripts are kept for ``ai_conversation_retention_days``
+      (default 90 days) and can be purged on demand.
+    * Tool-execution/approval audit rows are kept for ``ai_audit_retention_days``
+      (default 365 days). Executed approval records are never silently deleted.
+    * API keys/tokens are never written to this database (they live in
+      ``DATA_DIR/ai_secrets.json`` or environment variables only).
+    """
+    from app.ai.model_config import load_ai_settings
+
+    cfg = load_ai_settings()
+    return {
+        "conversation_retention_days": int(cfg.ai_conversation_retention_days),
+        "audit_retention_days": int(cfg.ai_audit_retention_days),
+        "purgeable_tables": ["ai_messages", "ai_conversations", "ai_voice_history", "ai_activity_logs"],
+        "preserved_audit_tables": ["ai_approvals", "ai_tool_executions", "ai_execution_audit"],
+        "secrets_location": "DATA_DIR/ai_secrets.json or environment variables (never in conversation history)",
+    }
+
+
+def purge_expired_history(*, conversation_days: int | None = None, activity_days: int | None = None,
+                          now: str | None = None) -> dict[str, int]:
+    """Delete expired conversation/activity rows according to the retention policy.
+
+    Approval and execution-audit tables are intentionally NOT purged automatically,
+    so an action trail cannot disappear with old chats.
+    """
+    from datetime import timedelta
+
+    init_ai_db()
+    policy = retention_policy()
+    conv_days = int(conversation_days or policy["conversation_retention_days"])
+    act_days = int(activity_days or policy["audit_retention_days"])
+    reference = (
+        # .replace keeps Python 3.10 compatibility (3.10 fromisoformat rejects "Z")
+        datetime.fromisoformat(now.replace("Z", "+00:00")) if now else datetime.now(timezone.utc)  # noqa: FURB162
+    )
+    conv_cutoff = (reference - timedelta(days=conv_days)).isoformat(timespec="seconds")
+    act_cutoff = (reference - timedelta(days=act_days)).isoformat(timespec="seconds")
+    removed = {"conversations": 0, "messages": 0, "activity_logs": 0, "voice_history": 0}
+    with closing(_connect()) as conn:
+        old_conv_ids = [
+            row[0] for row in conn.execute(
+                "SELECT conversation_id FROM ai_conversations WHERE updated_at < ?", (conv_cutoff,)
+            ).fetchall()
+        ]
+        if old_conv_ids:
+            marks = ",".join("?" for _ in old_conv_ids)
+            cur = conn.execute(f"DELETE FROM ai_messages WHERE conversation_id IN ({marks})", old_conv_ids)
+            removed["messages"] = cur.rowcount or 0
+            cur = conn.execute(f"DELETE FROM ai_conversations WHERE conversation_id IN ({marks})", old_conv_ids)
+            removed["conversations"] = cur.rowcount or 0
+        cur = conn.execute("DELETE FROM ai_activity_logs WHERE created_at < ?", (act_cutoff,))
+        removed["activity_logs"] = cur.rowcount or 0
+        cur = conn.execute("DELETE FROM ai_voice_history WHERE created_at < ?", (act_cutoff,))
+        removed["voice_history"] = cur.rowcount or 0
+        conn.commit()
+    log_activity(
+        "RETENTION_PURGE", module="ai_chat", status="OK",
+        detail=f"conv_days={conv_days} act_days={act_days} removed={removed}",
+    )
+    return removed

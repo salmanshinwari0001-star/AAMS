@@ -25,6 +25,8 @@ from app.academic_models import (
     Teacher,
     TeacherAssignment,
 )
+from app.accounting_period_guard import require_open_accounting_period
+from app.auth_session import require_authenticated_administrator
 from app.database import SessionLocal
 from app.fee_models import (
     MonthlyFeeCharge,
@@ -74,8 +76,11 @@ def _money(value, *, allow_zero: bool = False) -> int:
         raise PayrollError("Amount must be a valid decimal AFN amount.") from exc
     if not amount.is_finite() or amount < 0 or (amount == 0 and not allow_zero):
         raise PayrollError("Amount must be greater than zero." if not allow_zero else "Amount cannot be negative.")
-    scaled = amount * PULS_PER_AFN
-    integral = scaled.quantize(Decimal(1))
+    try:
+        scaled = amount * PULS_PER_AFN
+        integral = scaled.quantize(Decimal(1))
+    except (InvalidOperation, OverflowError) as exc:
+        raise PayrollError("Amount is too large to store.") from exc
     if scaled != integral:
         raise PayrollError("Amount may have at most two decimal places.")
     return int(integral)
@@ -88,8 +93,11 @@ def _signed_money(value) -> int:
         raise PayrollError("Amount must be a valid decimal AFN amount.") from exc
     if not amount.is_finite() or amount == 0:
         raise PayrollError("Amount must be a non-zero decimal AFN amount.")
-    scaled = amount * PULS_PER_AFN
-    integral = scaled.quantize(Decimal(1))
+    try:
+        scaled = amount * PULS_PER_AFN
+        integral = scaled.quantize(Decimal(1))
+    except (InvalidOperation, OverflowError) as exc:
+        raise PayrollError("Amount is too large to store.") from exc
     if scaled != integral:
         raise PayrollError("Amount may have at most two decimal places.")
     return int(integral)
@@ -101,6 +109,8 @@ def _afn(puls: int) -> Decimal:
 
 def commission_for(base_pul: int, rate_bps: int) -> int:
     """Exact integer round-half-up commission: base * bps / 10000."""
+    if base_pul is None or rate_bps is None:
+        raise PayrollError("Base amount and commission rate are required.")
     if base_pul <= 0 or rate_bps <= 0:
         return 0
     return (int(base_pul) * int(rate_bps) + 5000) // 10000
@@ -132,10 +142,10 @@ def _open_period_for_period(db, period_id: int) -> FinancialPeriod:
 
 
 def _open_period_for_date(db, when: str) -> None:
-    period = db.scalar(select(FinancialPeriod).where(
-        FinancialPeriod.period_start <= when[:10], FinancialPeriod.period_end >= when[:10]))
-    if period and period.status == "CLOSED":
-        raise PayrollError("This date is in a closed financial period; post a documented correction instead.")
+    require_open_accounting_period(
+        db, when, PayrollError,
+        "This date is in a closed financial period; post a documented correction instead.",
+    )
 
 
 # ---------------------------------------------------------------- attribution
@@ -357,6 +367,7 @@ def calculate_salary(teacher_id: int, period_id: int, actor: str | None = None) 
                 teacher_id=teacher_id, period_id=period_id, commission_basis_points=snapshot_rate,
                 gross_commission_minor=gross, fine_minor=0, adjustment_minor=0,
                 net_salary_minor=gross, status="DRAFT", calculated_at=_now(),
+                accounting_date=_period_bounds(period)[1][:10],
             )
             db.add(salary)
             db.flush()
@@ -420,6 +431,7 @@ def _paid_total(db, salary_id: int) -> int:
 
 
 def approve_salary(salary_id: int, admin_id: int, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     from app.academic_models import Administrator
 
     with SessionLocal.begin() as db:
@@ -439,6 +451,7 @@ def approve_salary(salary_id: int, admin_id: int, actor: str | None = None) -> N
 
 
 def void_salary(salary_id: int, reason: str, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     reason = (reason or "").strip()
     if not reason:
         raise PayrollError("A documented reason is required to void a salary.")
@@ -510,6 +523,7 @@ def decide_salary_adjustment(adjustment_id: int, decision: str, admin_id: int,
                              actor: str | None = None) -> None:
     from app.academic_models import Administrator
 
+    require_authenticated_administrator()
     decision = (decision or "").upper()
     if decision not in {"APPROVED", "REJECTED"}:
         raise PayrollError("Decision must be APPROVED or REJECTED.")
@@ -583,7 +597,7 @@ def record_salary_payment(salary_id: int, account_id: int, amount, paid_at: str,
             row = SalaryPayment(
                 salary_id=salary_id, account_id=account_id, receipt_no=receipt_no,
                 amount_minor=value, paid_at=when.isoformat(), payment_method=method,
-                status="CONFIRMED", created_at=_now(),
+                status="CONFIRMED", created_at=_now(), accounting_date=when.date().isoformat(),
             )
             db.add(row)
             db.flush()
@@ -604,6 +618,7 @@ def reverse_salary_payment(salary_payment_id: int, reason: str, actor: str | Non
     A compensating IN cash movement restores the account balance. Returns the
     reversal cash movement id.
     """
+    require_authenticated_administrator()
     reason = (reason or "").strip()
     if not reason:
         raise PayrollError("A documented reason is required to reverse a salary payment.")
@@ -622,6 +637,7 @@ def reverse_salary_payment(salary_payment_id: int, reason: str, actor: str | Non
             salary = db.get(TeacherSalary, payment.salary_id)
             on = when.isoformat()
             _open_period_for_date(db, on)
+            _open_period_for_date(db, payment.accounting_date or payment.paid_at)
             if datetime.fromisoformat(on) < datetime.fromisoformat(payment.paid_at):
                 raise PayrollError("A reversal cannot be dated before the original salary payment.")
             payment.status = "VOID"
@@ -632,7 +648,7 @@ def reverse_salary_payment(salary_payment_id: int, reason: str, actor: str | Non
                 account_id=payment.account_id, occurred_at=on, direction="IN",
                 amount_minor=payment.amount_minor, source_type="SALARY_PAYMENT_REVERSAL",
                 source_id=str(payment.salary_payment_id), status="CONFIRMED",
-                reason=reason,
+                reason=reason, accounting_date=on[:10],
             )
             db.add(movement)
             db.flush()

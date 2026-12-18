@@ -85,25 +85,45 @@ def bps_from_percent(value) -> int | None:
         raise TeacherError("Commission percent must be a number between 0 and 100.") from exc
     if not amount.is_finite() or amount < 0 or amount > 100:
         raise TeacherError("Commission percent must be between 0 and 100.")
-    scaled = amount * 100
-    if scaled != scaled.to_integral_value():
-        raise TeacherError("Commission percent may have at most two decimal places.")
+    try:
+        scaled = amount * 100
+        if scaled != scaled.to_integral_value():
+            raise TeacherError("Commission percent may have at most two decimal places.")
+    except (InvalidOperation, OverflowError) as exc:
+        raise TeacherError("Commission percent is not valid.") from exc
     return int(scaled)
+
+
+def _validated_bps(bps) -> int | None:
+    """Coerce a basis-point value safely; malformed input raises TeacherError."""
+    if bps is None:
+        return None
+    if isinstance(bps, bool):
+        raise TeacherError("Commission percentage must be a number.")
+    try:
+        value = int(str(bps).strip())
+    except (TypeError, ValueError) as exc:
+        raise TeacherError("Commission percentage must be a number.") from exc
+    if not -10_000 <= value <= 10_000:
+        raise TeacherError("Commission percentage must be between 0 and 100.")
+    return value
 
 
 def percent_text(bps: int | None) -> str:
     """Format basis points as a short percentage text (50, 37.5, 12.34)."""
-    if bps is None:
+    value_bps = _validated_bps(bps)
+    if value_bps is None:
         return ""
-    value = (Decimal(int(bps)) / Decimal(100)).normalize()
+    value = (Decimal(value_bps) / Decimal(100)).normalize()
     text = format(value, "f")
     return text
 
 
 def percent_from_bps(bps: int | None) -> Decimal | None:
-    if bps is None:
+    value_bps = _validated_bps(bps)
+    if value_bps is None:
         return None
-    return (Decimal(int(bps)) / Decimal(100)).quantize(Decimal("0.01"))
+    return (Decimal(value_bps) / Decimal(100)).quantize(Decimal("0.01"))
 
 
 def _effective_rate_in_session(db, teacher_id: int, on_date: str) -> int | None:
@@ -967,9 +987,12 @@ def teacher_monthly_matrix(
         "APPROVED_LEAVE": "AL",
         "UNAPPROVED_ABSENCE": "UA",
     }
-    if not (1 <= int(month) <= 12) or not (1900 <= int(year) <= 2200):
+    try:
+        yr, mo = int(str(year).strip()), int(str(month).strip())
+    except (TypeError, ValueError) as exc:
+        raise TeacherError("Choose a valid year and month.") from exc
+    if not (1 <= mo <= 12) or not (1900 <= yr <= 2200):
         raise TeacherError("Choose a valid year and month.")
-    yr, mo = int(year), int(month)
     last_day = calendar.monthrange(yr, mo)[1]
     start = f"{yr:04d}-{mo:02d}-01"
     end = f"{yr:04d}-{mo:02d}-{last_day:02d}"

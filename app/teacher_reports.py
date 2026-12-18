@@ -447,16 +447,34 @@ def report_as_of() -> str:
     return date.today().isoformat()
 
 
+def _csv_safe(value) -> str:
+    """Neutralize spreadsheet formula injection in exported CSV cells.
+
+    Mirrors the guard used by finance and attendance exports: values that start
+    with a formula trigger are prefixed with an apostrophe, while genuine
+    negative numbers are left untouched.
+    """
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "@", "\t", "\r"):
+        return "'" + text
+    if text.startswith("-"):
+        try:
+            float(text.replace(",", ""))
+        except ValueError:
+            return "'" + text
+    return text
+
+
 def export_csv(report: dict, path: str) -> str:
-    """Write the report as UTF-8 CSV (opens directly in Excel)."""
+    """Write the report as UTF-8 CSV (opens directly in Excel) with formula-injection safety."""
     with open(path, "w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.writer(handle)
-        writer.writerow([report["title"], "as of " + report_as_of()])
-        writer.writerow(report["headers"])
+        writer.writerow([_csv_safe(report["title"]), "as of " + report_as_of()])
+        writer.writerow([_csv_safe(h) for h in report["headers"]])
         for row in report["rows"]:
-            writer.writerow(row)
+            writer.writerow([_csv_safe(cell) for cell in row])
         if report.get("totals"):
-            writer.writerow(report["totals"])
+            writer.writerow([_csv_safe(cell) for cell in report["totals"]])
     return path
 
 

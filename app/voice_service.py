@@ -12,6 +12,7 @@ from uuid import uuid4
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
+from app.backup_service import assert_operations_allowed
 from app.database import DATA_DIR, SessionLocal
 from app.models import (
     AIExtraction,
@@ -31,6 +32,9 @@ MAX_AUDIO_BYTES = 50 * 1024 * 1024
 SUPPORTED_AUDIO = {".wav", ".mp3", ".m4a", ".ogg", ".flac", ".webm"}
 LANGUAGES = {"ps", "fa", "en"}
 SAMPLE_RATE = 16_000
+# A capture id identifies one logical upload; processing the same id twice reuses
+# its managed copy instead of creating a duplicate session or touching the user's file.
+_CAPTURE_ID_RE = __import__("re").compile(r"^[0-9a-f]{32}$")
 
 class VoiceError(ValueError):
     pass
@@ -38,27 +42,127 @@ class VoiceError(ValueError):
 def _now():
     return datetime.now().astimezone().replace(tzinfo=None, microsecond=0)
 
-def _store_audio(source: Path, language: str | None) -> int:
+def _audio_root() -> Path:
+    """Resolve the managed audio folder at call time (tests may rebind AUDIO_ROOT)."""
+    return Path(AUDIO_ROOT).resolve()
+
+def _data_root() -> Path:
+    """Resolve the app's data folder at call time (tests may rebind DATA_DIR)."""
+    return Path(DATA_DIR).resolve()
+
+def _owns_managed_file(path: Path) -> bool:
+    """True only for a file inside the app-owned audio folder."""
+    try:
+        root = _audio_root()
+        candidate = Path(path).resolve()
+    except OSError:
+        return False
+    return candidate.parent == root or root in candidate.parents
+
+def _discard_own_temp(path: Path) -> None:
+    """Delete a temp file ONLY when it is our own file inside the managed folder.
+
+    User-selected sources live outside the app-owned folder and are treated as
+    read-only: this function can never delete them.
+    """
+    if not _owns_managed_file(path):
+        return
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+def _validate_audio(source: Path, language: str | None) -> int:
+    """Validate size, extension and language without modifying anything."""
     if not source.is_file():
         raise VoiceError("Audio file does not exist.")
     try:
         size = source.stat().st_size
     except OSError as exc:
         raise VoiceError("Could not read the selected audio file.") from exc
-    if not size or size > MAX_AUDIO_BYTES:
-        source.unlink(missing_ok=True)
+    if source.suffix.lower() not in SUPPORTED_AUDIO:
+        raise VoiceError("Choose WAV, MP3, M4A, OGG, FLAC or WebM audio.")
+    if not size:
+        raise VoiceError("Audio must be non-empty and no larger than 50 MB.")
+    if size > MAX_AUDIO_BYTES:
         raise VoiceError("Audio must be non-empty and no larger than 50 MB.")
     if language not in (None, "", *LANGUAGES):
-        source.unlink(missing_ok=True)
         raise VoiceError("Language must be Pashto (ps), Dari (fa), or English (en).")
-    AUDIO_ROOT.mkdir(parents=True, exist_ok=True)
-    destination = (AUDIO_ROOT / f"{uuid4().hex}{source.suffix.lower()}").resolve()
-    if AUDIO_ROOT not in destination.parents:
-        source.unlink(missing_ok=True)
+    return size
+
+def _target_path(capture_id: str | None, suffix: str) -> Path:
+    """Resolve the app-owned destination path, validating it stays inside AUDIO_ROOT."""
+    root = _audio_root()
+    name = f"{capture_id}{suffix}" if capture_id else f"{uuid4().hex}{suffix}"
+    destination = (root / name).resolve()
+    if destination.parent != root:
         raise VoiceError("Invalid managed audio destination.")
+    return destination
+
+def _stage_copy(source: Path, destination: Path) -> Path:
+    """Copy the read-only source into an app-owned temp file before any processing.
+
+    The user's source file is never opened for writing, renamed or deleted. If
+    staging fails for any reason the source is untouched and our own partial
+    temp file is removed.
+    """
+    root = _audio_root()
     try:
-        shutil.copyfile(source, destination)
-        relpath = destination.relative_to(DATA_DIR.resolve()).as_posix()
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise VoiceError(f"Could not prepare the managed audio folder: {exc}") from exc
+    temp = root / f".staging-{uuid4().hex}{destination.suffix}"
+    try:
+        shutil.copyfile(source, temp)
+    except OSError as exc:
+        _discard_own_temp(temp)
+        raise VoiceError(f"Could not copy the selected audio file: {exc}") from exc
+    return temp
+
+def _process_copy(temp: Path, destination: Path, expected_size: int) -> None:
+    """Validate the staged copy and move it into its final managed location.
+
+    All processing happens on the app-owned copy; a copy that is empty or whose
+    size does not match the validated source is rejected and our temp removed.
+    """
+    try:
+        actual = temp.stat().st_size
+    except OSError as exc:
+        _discard_own_temp(temp)
+        raise VoiceError(f"Could not read the staged audio copy: {exc}") from exc
+    if actual == 0 or actual != expected_size:
+        _discard_own_temp(temp)
+        raise VoiceError("The audio copy is incomplete; the original file was not changed.")
+    try:
+        os.replace(temp, destination)
+    except OSError as exc:
+        _discard_own_temp(temp)
+        raise VoiceError(f"Could not store the audio copy: {exc}") from exc
+
+def _store_audio(source: Path, language: str | None, *, capture_id: str | None = None) -> int:
+    """Copy a read-only source into the managed folder and create a session.
+
+    The source is never modified or deleted; all validation and processing work
+    on an app-owned temp copy under ``AUDIO_ROOT``. Only our own temp files are
+    cleaned up. A repeated call with the same ``capture_id`` reuses the already
+    stored managed copy instead of creating a duplicate session.
+    """
+    source = Path(source)
+    size = _validate_audio(source, language)
+    suffix = source.suffix.lower()
+
+    if capture_id is not None:
+        existing = _existing_session_for_capture(capture_id, suffix)
+        if existing is not None:
+            return existing
+
+    destination = _target_path(capture_id, suffix)
+    if destination.parent != _audio_root():
+        raise VoiceError("Invalid managed audio destination.")
+    temp = _stage_copy(source, destination)
+    try:
+        _process_copy(temp, destination, size)
+        relpath = destination.relative_to(_data_root()).as_posix()
         with SessionLocal.begin() as db:
             session = VoiceSession(
                 student_id=None, audio_path=relpath, language=language or None,
@@ -67,19 +171,42 @@ def _store_audio(source: Path, language: str | None) -> int:
             db.add(session)
             db.flush()
             return session.session_id
-    except Exception:
-        destination.unlink(missing_ok=True)
+    except VoiceError:
+        _discard_own_temp(temp)
+        if destination.exists() and capture_id is None:
+            _discard_own_temp(destination)
         raise
+    except Exception as exc:
+        _discard_own_temp(temp)
+        if capture_id is None:
+            _discard_own_temp(destination)
+        raise VoiceError(f"Could not store the audio file: {exc}") from exc
 
-def import_audio(source_path: str | Path, language: str | None = None) -> int:
+def _existing_session_for_capture(capture_id: str, suffix: str) -> int | None:
+    """Return the session already storing this capture, or None."""
+    try:
+        relpath = (_audio_root() / f"{capture_id}{suffix}").relative_to(_data_root()).as_posix()
+    except ValueError:
+        return None
+    with SessionLocal() as db:
+        session = db.scalar(select(VoiceSession).where(VoiceSession.audio_path == relpath))
+        return session.session_id if session else None
+
+def import_audio(source_path: str | Path, language: str | None = None, *, capture_id: str | None = None) -> int:
     """Copy selected audio under the managed data folder and create a temporary session."""
+    assert_operations_allowed()
     source = Path(source_path)
+    if not source.is_file():
+        raise VoiceError("Audio file does not exist.")
     if source.suffix.lower() not in SUPPORTED_AUDIO:
         raise VoiceError("Choose WAV, MP3, M4A, OGG, FLAC or WebM audio.")
-    return _store_audio(source, language)
+    if capture_id is not None and not _CAPTURE_ID_RE.match(capture_id):
+        raise VoiceError("Invalid audio capture identifier.")
+    return _store_audio(source, language, capture_id=capture_id)
 
-def record_microphone(duration_seconds: int, language: str | None = None) -> int:
+def record_microphone(duration_seconds: int, language: str | None = None, *, capture_id: str | None = None) -> int:
     """Record from the default microphone locally; optional voice dependencies required."""
+    assert_operations_allowed()
     if not 1 <= int(duration_seconds) <= 180:
         raise VoiceError("Recording duration must be between 1 and 180 seconds.")
     if language not in (None, "", *LANGUAGES):
@@ -89,25 +216,30 @@ def record_microphone(duration_seconds: int, language: str | None = None) -> int
         import soundfile as sf
     except ImportError as exc:
         raise VoiceError("Microphone support is missing. Install optional voice dependencies.") from exc
-    AUDIO_ROOT.mkdir(parents=True, exist_ok=True)
-    temp_path = AUDIO_ROOT / f"recording-{uuid4().hex}.wav"
+    root = _audio_root()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise VoiceError(f"Could not prepare the managed audio folder: {exc}") from exc
+    temp_path = root / f"recording-{uuid4().hex}.wav"
     try:
         frames = sd.rec(int(duration_seconds) * SAMPLE_RATE, samplerate=SAMPLE_RATE, channels=1, dtype="float32")
         sd.wait()
         sf.write(str(temp_path), frames, SAMPLE_RATE, format="WAV", subtype="PCM_16")
-        return _store_audio(temp_path, language)
+        return _store_audio(temp_path, language, capture_id=capture_id)
     except VoiceError:
         raise
     except Exception as exc:
         raise VoiceError(f"Microphone recording failed: {exc}") from exc
     finally:
-        temp_path.unlink(missing_ok=True)
+        # Our own microphone temp file is always removed after it is stored.
+        _discard_own_temp(temp_path)
 
 def _managed_audio_path(relative_path: str | None) -> Path:
     if not relative_path:
         raise VoiceError("This session has no audio file.")
-    root = (DATA_DIR / "audio" / "sessions").resolve()
-    audio = (DATA_DIR.resolve() / relative_path).resolve()
+    root = _audio_root()
+    audio = (_data_root() / relative_path).resolve()
     if root not in audio.parents or not audio.is_file():
         raise VoiceError("The session audio path is invalid or missing.")
     return audio

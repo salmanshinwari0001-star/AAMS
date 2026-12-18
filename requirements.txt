@@ -1,0 +1,8 @@
+# AAMS runtime dependencies -- exact pins, split prod vs dev.
+# Supported interpreter: CPython 3.11.9 (Windows 10/11 x64; also verified on Linux x64).
+# Exact transitive closure with sha256 hashes: requirements/runtime.lock
+#   python -m pip install --require-hashes -r requirements/runtime.lock
+SQLAlchemy==2.1.10
+PySide6==6.12.1
+pydantic==2.14.4
+pillow==11.3.0

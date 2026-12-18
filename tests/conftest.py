@@ -7,9 +7,12 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 import app.academic_models
+import app.export_models
 import app.fee_models
 import app.finance_models
-import app.models  # noqa: F401
+import app.messaging_models
+import app.models
+import app.results_models  # noqa: F401
 from app import (
     student_service,
 )
@@ -63,6 +66,14 @@ def isolated_database(monkeypatch, tmp_path):
     monkeypatch.setattr(voice_service,"DATA_DIR",(tmp_path / "ams_data").resolve())
     monkeypatch.setattr(voice_service,"AUDIO_ROOT",(tmp_path / "ams_data" / "audio" / "sessions").resolve())
     conversation_service.set_ai_db_path(tmp_path / "ai_assistant.db")
+    # Existing tests exercise privileged services directly; default them to a
+    # signed-in session. Tests for the authentication gate call
+    # auth_session.reset_session() to verify unauthenticated access is refused.
+    from app import auth_session
+    from app.administrator_service import AdministratorIdentity
+
+    auth_session.session._identity = AdministratorIdentity(admin_id=1, username="test-session")
     yield
+    auth_session.reset_session()
     conversation_service.set_ai_db_path(None)
     engine.dispose()

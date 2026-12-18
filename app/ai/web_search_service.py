@@ -203,8 +203,15 @@ def search_web(query: str, *, max_results: int | None = None,
             target = f"{cfg.web_search_endpoint}?q={urllib.parse.quote_plus(clean_query)}"
             body, _ = _http_get(target, timeout=timeout, allow_loopback=False)
             payload = json.loads(body)
-            raw_items = payload.get("results", payload if isinstance(payload, list) else [])
+            if isinstance(payload, list):
+                raw_items = payload
+            elif isinstance(payload, dict):
+                raw_items = payload.get("results") or payload.get("items") or []
+            else:
+                raw_items = []
             results = []
+            if not isinstance(raw_items, list):
+                raw_items = []
             for item in raw_items[:limit]:
                 if isinstance(item, dict) and item.get("url"):
                     url = validate_safe_url(str(item["url"]), allow_loopback=False)

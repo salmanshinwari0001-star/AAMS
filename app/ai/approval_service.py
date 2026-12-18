@@ -14,11 +14,15 @@ from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 
+from app.administrator_service import AdministratorIdentity
 from app.ai import conversation_service as conv
 from app.ai.ai_security import (
     AISecurityError,
     redact_secrets,
-    verify_admin_authorization,
+)
+from app.ai.authorization import (
+    AIAuthorizationService,
+    AuthorizationError,
 )
 
 
@@ -28,6 +32,16 @@ class ApprovalError(ValueError):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _load_result(value: str | None) -> Any:
+    """Parse a stored tool result; ``null``/corrupt rows become ``None``."""
+    if not value:
+        return None
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def create_approval_request(
@@ -83,8 +97,8 @@ def get_approval(approval_id: int) -> dict[str, Any] | None:
     if row is None:
         return None
     item = dict(row)
-    item["args"] = json.loads(item.pop("args_json") or "{}")
-    item["result"] = json.loads(item.pop("result_json") or "null")
+    item["args"] = conv._loads_or(item.pop("args_json"), {})
+    item["result"] = _load_result(item.pop("result_json"))
     return item
 
 
@@ -104,8 +118,8 @@ def list_approvals(status: str | None = None, limit: int = 100) -> list[dict[str
     items = []
     for row in rows:
         item = dict(row)
-        item["args"] = json.loads(item.pop("args_json") or "{}")
-        item["result"] = json.loads(item.pop("result_json") or "null")
+        item["args"] = conv._loads_or(item.pop("args_json"), {})
+        item["result"] = _load_result(item.pop("result_json"))
         items.append(item)
     return items
 
@@ -143,32 +157,56 @@ def approve_and_execute(
     admin_username: str | None = None,
     admin_password: str | None = None,
 ) -> dict[str, Any]:
-    """Approve a pending request, verify admin auth if required, execute once, and log."""
+    """Approve a pending request, verify admin auth if required, execute once, and log.
+
+    Deterministic safety checks:
+    * A human must decide: the AI assistant name is rejected outright, so the
+      model can never approve its own draft.
+    * ``admin_write`` actions re-verify the Administrator username/password and
+      record the authenticated administrator as the actor.
+    * A request can only be decided while PENDING (single execution).
+    """
     item = get_approval(approval_id)
     if item is None:
         raise ApprovalError("Approval request not found.")
     if item["status"] != "PENDING":
         raise ApprovalError(f"Approval {approval_id} cannot be executed from status {item['status']}.")
 
-    actor = (decided_by or "operator").strip()
-    if item["permission"] == "admin_write":
-        try:
-            identity = verify_admin_authorization(
-                admin_username or "",
-                admin_password or "",
-                action=f"AI_APPROVAL_AUTH_FAILED:{item['tool_name']}",
-            )
-            actor = identity.username
-        except AISecurityError as exc:
-            conv.log_activity(
-                "APPROVAL_BLOCKED",
-                module=item["module"],
-                tool_name=item["tool_name"],
-                status="BLOCKED",
-                detail=f"approval_id={approval_id} reason=admin_auth_failed",
-            )
-            raise ApprovalError(str(exc)) from exc
+    auth = AIAuthorizationService()
+    admin_id: int | None = None
+    try:
+        actor, admin_id = auth.authorize_approval(
+            permission=item["permission"],
+            decided_by=decided_by,
+            admin_username=admin_username,
+            admin_password=admin_password,
+            action=f"AI_APPROVAL_AUTH_FAILED:{item['tool_name']}",
+        )
+    except (AuthorizationError, AISecurityError) as exc:
+        conv.log_activity(
+            "APPROVAL_BLOCKED",
+            module=item["module"],
+            tool_name=item["tool_name"],
+            status="BLOCKED",
+            detail=f"approval_id={approval_id} reason={'admin_auth_failed' if item['permission'] == 'admin_write' else 'ai_self_approval'}",
+        )
+        conv.record_tool_execution(
+            tool_name=item["tool_name"], action_category="APPROVAL", status="BLOCKED",
+            conversation_id=item.get("conversation_id"),
+            actor_administrator_id=admin_id,
+            permission=item["permission"],
+            approval_status="REJECTED", approval_id=approval_id,
+            error_code="APPROVAL_NOT_AUTHORIZED",
+            detail=str(exc),
+        )
+        raise ApprovalError(str(exc)) from exc
 
+    if item["permission"] == "admin_write" and admin_id is not None:
+        from app import auth_session
+
+        # The administrator credentials were verified above; the privileged
+        # service call that runs next is authorized by that verified identity.
+        auth_session.session._identity = AdministratorIdentity(admin_id=int(admin_id), username=actor)
     safe_note = redact_secrets(note)[:500]
     now = _now()
     with closing(conv._connect()) as conn:
@@ -198,6 +236,11 @@ def approve_and_execute(
             status="EXECUTED",
             detail=f"approval_id={approval_id} by={actor}",
         )
+        conv.mark_approval_executed(
+            approval_id=approval_id,
+            actor_administrator_id=admin_id,
+            confirmed_by=actor,
+        )
         return get_approval(approval_id)
     except Exception as exc:
         err_text = redact_secrets(str(exc))[:1000]
@@ -214,5 +257,12 @@ def approve_and_execute(
             tool_name=item["tool_name"],
             status="FAILED",
             detail=f"approval_id={approval_id} error={err_text}",
+        )
+        conv.record_tool_execution(
+            tool_name=item["tool_name"], action_category="APPROVAL", status="FAILED",
+            conversation_id=item.get("conversation_id"),
+            actor_administrator_id=admin_id, permission=item["permission"],
+            approval_status="APPROVED", approval_id=approval_id,
+            error_code=type(exc).__name__, detail=err_text,
         )
         raise ApprovalError(err_text) from exc

@@ -7,17 +7,18 @@
 
 ```bat
 cd path\to\AAMS
-py -3.10 -m venv .venv
+py -3.11 -m venv .venv
 .venv\Scripts\activate
-python requirements.py --test
+python -m pip install --require-hashes -r requirements/dev.lock
 python -m pytest -q
 python -m compileall app main.py
 ```
 
-- Python 3.10.9 نصب کړئ (د پروژې موخه).
+- Python 3.11.9 (64-bit) نصب کړئ (د پروژې موخه).
+- وړاندې له هره ازموینې `python -m pip check` چلاوئ تر څو د بستې تړاو تایید شي.
 - که `pytest` کې د GUI ازموینې وځنډول شوې، `PySide6` سم نصب دی خو د Qt کتابتونونه نشته؛
   بیا `python requirements.py` بیا وړاندې کړئ.
-- د ازموینو پایله باید **147 passed** وي (په Windows کې GUI ازموینې هم پکې دي).
+- د ازموینو پایله باید **280 چیکونه (262 tests + 18 dependency-lock tests)** وي (په Windows کې GUI ازموینې هم پکې دي).
 
 ## 2. د GUI بشپړه ازموینه (لاسي)
 

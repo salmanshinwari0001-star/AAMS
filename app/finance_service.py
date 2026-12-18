@@ -16,7 +16,9 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.academic_models import Administrator, Course
+from app.accounting_period_guard import require_open_accounting_period
 from app.administrator_service import authenticate_administrator
+from app.auth_session import require_authenticated_administrator
 from app.database import SessionLocal
 from app.fee_models import Payment, PaymentAllocation
 from app.finance_models import (
@@ -42,6 +44,26 @@ PULS_PER_AFN = 100
 class FinanceError(ValueError):
     pass
 
+
+def _text(value) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _parse_iso_date(value, label: str) -> date:
+    try:
+        return date.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise FinanceError(f"{label} must use YYYY-MM-DD.") from exc
+
+
+def _parse_iso_datetime(value, label: str) -> datetime:
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise FinanceError(f"{label} must be a valid ISO date/time.") from exc
+
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -52,8 +74,11 @@ def _money(value, *, allow_zero: bool = False) -> int:
         raise FinanceError("Amount must be a valid decimal AFN amount.") from exc
     if not amount.is_finite() or amount < 0 or (amount == 0 and not allow_zero):
         raise FinanceError("Amount must be greater than zero." if not allow_zero else "Amount cannot be negative.")
-    scaled = amount * PULS_PER_AFN
-    integral = scaled.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    try:
+        scaled = amount * PULS_PER_AFN
+        integral = scaled.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, OverflowError) as exc:
+        raise FinanceError("Amount is too large to store.") from exc
     if scaled != integral:
         raise FinanceError("Amount may have at most two decimal places.")
     return int(integral)
@@ -69,8 +94,11 @@ def _signed_money(value) -> int:
         raise FinanceError("Amount must be a valid decimal AFN amount.") from exc
     if not amount.is_finite() or amount == 0:
         raise FinanceError("Amount must be a non-zero decimal AFN amount.")
-    scaled = amount * PULS_PER_AFN
-    integral = scaled.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    try:
+        scaled = amount * PULS_PER_AFN
+        integral = scaled.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, OverflowError) as exc:
+        raise FinanceError("Amount is too large to store.") from exc
     if scaled != integral:
         raise FinanceError("Amount may have at most two decimal places.")
     return int(integral)
@@ -82,10 +110,8 @@ def _audit(db, action: str, entity: str, record_id: int, actor: str | None, reas
     ))
 
 def create_financial_period(period_start: str, period_end: str) -> int:
-    try:
-        start, end = date.fromisoformat(period_start), date.fromisoformat(period_end)
-    except ValueError as exc:
-        raise FinanceError("Financial period dates must use YYYY-MM-DD.") from exc
+    period_start, period_end = str(period_start), str(period_end)
+    start, end = _parse_iso_date(period_start, "Financial period dates"), _parse_iso_date(period_end, "Financial period dates")
     if end < start:
         raise FinanceError("Financial period end cannot precede its start.")
     with SessionLocal.begin() as db:
@@ -108,7 +134,7 @@ def submit_period_for_review(period_id: int, actor: str | None = None) -> None:
 
 
 def create_expense_category(code: str, name: str) -> int:
-    code, name = (code or "").strip().upper(), (name or "").strip()
+    code, name = _text(code).upper(), _text(name)
     if not code or not name:
         raise FinanceError("Expense category code and name are required.")
     try:
@@ -121,15 +147,13 @@ def create_expense_category(code: str, name: str) -> int:
 
 
 def create_financial_account(name: str, account_type: str, opening_balance="0", opening_date: str | None = None) -> int:
-    name = (name or "").strip()
+    name = _text(name)
     if not name or account_type not in {"CASH", "BANK"}:
         raise FinanceError("Provide an account name and CASH or BANK type.")
     opening_minor = _money(opening_balance, allow_zero=True)
     opening_date = opening_date or date.today().isoformat()
-    try:
-        date.fromisoformat(opening_date)
-    except ValueError as exc:
-        raise FinanceError("Opening date must use YYYY-MM-DD.") from exc
+    opening_date = str(opening_date)
+    _parse_iso_date(opening_date, "Opening date")
     try:
         with SessionLocal.begin() as db:
             row = FinancialAccount(account_name=name, account_type=account_type, currency_code="AFN",
@@ -141,9 +165,10 @@ def create_financial_account(name: str, account_type: str, opening_balance="0", 
         raise FinanceError("Account name already exists or violates a database constraint.") from exc
 
 def _check_open_period(db, when: str) -> None:
-    period = db.scalar(select(FinancialPeriod).where(FinancialPeriod.period_start <= when[:10], FinancialPeriod.period_end >= when[:10]))
-    if period and period.status == "CLOSED":
-        raise FinanceError("This date is in a closed financial period; post a documented correction in an open period.")
+    require_open_accounting_period(
+        db, when, FinanceError,
+        "This date is in a closed financial period; post a documented correction in an open period.",
+    )
 
 def _ensure_funds(db, account: FinancialAccount, when: str, amount: int) -> None:
     incoming = db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(
@@ -158,7 +183,8 @@ def _ensure_funds(db, account: FinancialAccount, when: str, amount: int) -> None
 
 def _movement(db, account_id: int, when: str, direction: str, amount: int, source_type: str, source_id: int | str, transfer_group: str | None = None):
     db.add(CashMovement(account_id=account_id, occurred_at=when, direction=direction, amount_minor=amount,
-                        source_type=source_type, source_id=str(source_id), transfer_group_id=transfer_group, status="CONFIRMED"))
+                        source_type=source_type, source_id=str(source_id), transfer_group_id=transfer_group, status="CONFIRMED",
+                        accounting_date=(when or "")[:10] or None))
 
 def _expense_source_filter(expense_id: int):
     key = str(expense_id)
@@ -214,7 +240,8 @@ def create_expense(category_id: int, amount, incurred_on: str, description: str,
                 raise FinanceError("Course not found.")
             row = Expense(category_id=category_id, incurred_on=incurred_on, description=description.strip(),
                           recipient_name=(recipient_name or "").strip() or None, amount_minor=value,
-                          course_id=course_id, status=status_code, created_at=_now())
+                          course_id=course_id, status=status_code, created_at=_now(),
+                          accounting_date=incurred_on)
             db.add(row); db.flush(); _audit(db, "CREATE_EXPENSE", "expenses", row.expense_id, actor, status_code)
             return row.expense_id
     except ValueError as exc:
@@ -300,8 +327,10 @@ def request_refund(payment_id: int, amount, reason: str, actor: str | None = Non
         payment = db.get(Payment, payment_id)
         if not payment or payment.is_void:
             raise FinanceError("Refund must reference a confirmed, non-void payment.")
-        _check_open_period(db, _now())
-        row = Refund(payment_id=payment_id, amount_minor=value, reason=reason, status="PENDING", created_at=_now())
+        today = _now()[:10]
+        _check_open_period(db, today)
+        row = Refund(payment_id=payment_id, amount_minor=value, reason=reason, status="PENDING", created_at=_now(),
+                     accounting_date=today)
         db.add(row); db.flush(); _audit(db, "REQUEST_REFUND", "fee_refunds", row.refund_id, actor, reason)
         return row.refund_id
 
@@ -317,7 +346,8 @@ def record_other_income(category: str, amount, received_at: str, account_id: int
         account = db.get(FinancialAccount, account_id)
         if not account or not account.is_active: raise FinanceError("Choose an active account.")
         row = OtherIncome(category=category, amount_minor=value, received_at=when.isoformat(), account_id=account_id,
-                          description=(description or "").strip() or None, status="CONFIRMED", created_at=_now())
+                          description=(description or "").strip() or None, status="CONFIRMED", created_at=_now(),
+                          accounting_date=when.date().isoformat())
         db.add(row); db.flush()
         _movement(db, account_id, when.isoformat(), "IN", value, "OTHER_INCOME", row.income_id)
         _audit(db, "RECORD_OTHER_INCOME", "other_income", row.income_id, actor)
@@ -325,6 +355,7 @@ def record_other_income(category: str, amount, received_at: str, account_id: int
 
 
 def approve_refund(refund_id: int, account_id: int, admin_id: int, paid_at: str, allocations: list[tuple[int, str]], actor: str | None = None) -> None:
+    require_authenticated_administrator()
     try: when = datetime.fromisoformat(paid_at)
     except ValueError as exc: raise FinanceError("Refund date must be ISO format.") from exc
     with SessionLocal.begin() as db:
@@ -352,7 +383,7 @@ def approve_refund(refund_id: int, account_id: int, admin_id: int, paid_at: str,
             refund_rows.append((allocation_id, amount_minor))
         if allocation_total != refund.amount_minor or already + refund.amount_minor > sum((_money(x.allocated_amount) for x in db.scalars(select(PaymentAllocation).where(PaymentAllocation.payment_id == payment.id))), 0):
             raise FinanceError("Refund allocations must explicitly add up to the approved refund and remain within the payment's allocations.")
-        refund.status = "PAID"; refund.approved_by_admin_id = admin_id; refund.approved_at = _now(); refund.paid_at = when.isoformat(); refund.account_id = account_id
+        refund.status = "PAID"; refund.approved_by_admin_id = admin_id; refund.approved_at = _now(); refund.paid_at = when.isoformat(); refund.account_id = account_id; refund.accounting_date = when.date().isoformat()
         for allocation_id, amount_minor in refund_rows:
             db.add(RefundAllocation(refund_id=refund.refund_id, payment_allocation_id=allocation_id, amount_minor=amount_minor))
         _ensure_funds(db, account, when.isoformat(), refund.amount_minor)
@@ -410,7 +441,11 @@ def financial_summary(start_date: str, end_date: str) -> dict[str, int]:
         refunds = int(db.scalar(select(func.coalesce(func.sum(Refund.amount_minor), 0)).where(Refund.status == "PAID", Refund.paid_at >= start_ts, Refund.paid_at <= end_ts)) or 0)
         other_income = int(db.scalar(select(func.coalesce(func.sum(OtherIncome.amount_minor), 0)).where(OtherIncome.status == "CONFIRMED", OtherIncome.received_at >= start_ts, OtherIncome.received_at <= end_ts)) or 0)
         expenses = int(db.scalar(select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(Expense.status == "APPROVED", Expense.incurred_on >= start.isoformat(), Expense.incurred_on <= end.isoformat())) or 0)
-        salaries = int(db.scalar(select(func.coalesce(func.sum(TeacherSalary.net_salary_minor), 0)).where(TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")), TeacherSalary.calculated_at >= start_ts, TeacherSalary.calculated_at <= end_ts)) or 0)
+        salaries = int(db.scalar(select(func.coalesce(func.sum(TeacherSalary.net_salary_minor), 0)).where(
+            TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")),
+            func.coalesce(TeacherSalary.accounting_date, func.date(TeacherSalary.calculated_at)) >= start.isoformat(),
+            func.coalesce(TeacherSalary.accounting_date, func.date(TeacherSalary.calculated_at)) <= end.isoformat(),
+        )) or 0)
         incoming = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(CashMovement.status == "CONFIRMED", CashMovement.direction == "IN", CashMovement.occurred_at <= end_ts)) or 0)
         outgoing = int(db.scalar(select(func.coalesce(func.sum(CashMovement.amount_minor), 0)).where(CashMovement.status == "CONFIRMED", CashMovement.direction == "OUT", CashMovement.occurred_at <= end_ts)) or 0)
         opening = int(db.scalar(select(func.coalesce(func.sum(FinancialAccount.opening_balance_minor), 0)).where(FinancialAccount.opening_date <= end.isoformat())) or 0)
@@ -483,7 +518,8 @@ def _compute_close_values(db, period: FinancialPeriod) -> dict[str, int]:
     charges = db.scalars(select(MonthlyFeeCharge).where(MonthlyFeeCharge.due_date <= period.period_end)).all()
     for charge in charges:
         discounts = db.scalar(select(func.coalesce(func.sum(FeeAdjustment.amount), 0)).where(
-            FeeAdjustment.monthly_fee_charge_id == charge.id, FeeAdjustment.created_at <= period.period_end + "T23:59:59")) or 0
+            FeeAdjustment.monthly_fee_charge_id == charge.id,
+            func.coalesce(FeeAdjustment.accounting_date, func.date(FeeAdjustment.created_at)) <= period.period_end)) or 0
         paid_allocations = db.scalars(select(PaymentAllocation).join(Payment, Payment.id == PaymentAllocation.payment_id).where(
             PaymentAllocation.monthly_fee_charge_id == charge.id, Payment.is_void.is_(False),
             Payment.paid_at <= period.period_end + "T23:59:59.999999")).all()
@@ -528,6 +564,7 @@ def close_financial_period(period_id: int, admin_id: int, actor: str | None = No
     A period reopened with administrator authorization gets a new generation
     snapshot (1, 2, ...) without altering earlier snapshots.
     """
+    require_authenticated_administrator()
     with SessionLocal.begin() as db:
         period = _current_period(db, period_id)
         if period.status != "REVIEW":
@@ -567,8 +604,15 @@ def close_financial_period(period_id: int, admin_id: int, actor: str | None = No
 
 
 def close_financial_period_authorized(period_id: int, username: str, password: str) -> int:
-    """Authenticate the single administrator, then close the period under review."""
+    """Authenticate the single administrator, then close the period under review.
+
+    Supplying valid administrator credentials IS the authorization for this
+    call, so the verified identity is used as the session for the close.
+    """
+    from app import auth_session
+
     admin = authenticate_administrator(username, password, action="CLOSE_FINANCIAL_PERIOD_FAILED")
+    auth_session.session._identity = admin  # authorized by the credentials just verified
     return close_financial_period(period_id, admin.admin_id, actor=admin.username)
 
 
@@ -583,7 +627,10 @@ def reopen_financial_period(period_id: int, username: str, password: str, reason
     reason = (reason or "").strip()
     if not reason:
         raise FinanceError("A documented reason is required to reopen a closed financial period.")
+    from app import auth_session
+
     admin = authenticate_administrator(username, password, action="REOPEN_FINANCIAL_PERIOD_FAILED")
+    auth_session.session._identity = admin  # authorized by the credentials just verified
     with SessionLocal.begin() as db:
         period = _current_period(db, period_id)
         if period.status != "CLOSED":
@@ -617,7 +664,7 @@ def _target_original_amount(db, target_type: str, target_id: int, ledger: str) -
         refund = db.get(Refund, target_id)
         if not refund or refund.status != "PAID":
             raise FinanceError("A paid refund is required for a financial correction.")
-        when = (refund.paid_at or refund.created_at)
+        when = refund.accounting_date or refund.paid_at or refund.created_at
         amount = int(refund.amount_minor)
         if ledger != "REFUNDS":
             raise FinanceError("Refund corrections belong to the REFUNDS ledger.")
@@ -651,13 +698,13 @@ def _target_original_amount(db, target_type: str, target_id: int, ledger: str) -
             charge = db.get(MonthlyFeeCharge, target_id)
             if not charge:
                 raise FinanceError("Fee charge not found.")
-            when = charge.created_at.isoformat()
+            when = charge.accounting_date or date(charge.billing_year, charge.billing_month, 1).isoformat()
             amount = _money(charge.amount_due, allow_zero=True)
         else:
             adjustment = db.get(FeeAdjustment, target_id)
             if not adjustment:
                 raise FinanceError("Fee adjustment not found.")
-            when = adjustment.created_at.isoformat()
+            when = adjustment.accounting_date or date(adjustment.created_at.year, adjustment.created_at.month, 1).isoformat()
             # Adjustments reduce receivable, so their signed effect is negative.
             amount = -_money(adjustment.amount, allow_zero=True)
         if ledger != "RECEIVABLE":
@@ -709,8 +756,13 @@ def post_financial_correction(target_type: str, target_id: int, ledger: str, amo
     admin_id = None
     actor = approver
     if username is not None or password is not None:
+        from app import auth_session
+
         admin = authenticate_administrator(username or "", password or "", action="POST_FINANCIAL_CORRECTION_FAILED")
+        auth_session.session._identity = admin  # authorized by the credentials just verified
         admin_id, actor = admin.admin_id, admin.username
+    else:
+        require_authenticated_administrator()
     with SessionLocal.begin() as db:
         posting_period = _open_posting_period(db, posted_on)
         original_amount, _source_date, closed_period_id = _target_original_amount(db, target_type, target_id, ledger)
@@ -964,6 +1016,7 @@ def list_expenses(
 
 
 def approve_expense(expense_id: int, admin_id: int | None = None, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     with SessionLocal.begin() as db:
         expense = db.get(Expense, expense_id)
         if not expense:
@@ -979,6 +1032,7 @@ def approve_expense(expense_id: int, admin_id: int | None = None, actor: str | N
 
 
 def void_expense(expense_id: int, reason: str, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     reason = (reason or "").strip()
     if not reason:
         raise FinanceError("A documented reason is required to void an expense.")
@@ -986,7 +1040,7 @@ def void_expense(expense_id: int, reason: str, actor: str | None = None) -> None
         expense = db.get(Expense, expense_id)
         if not expense:
             raise FinanceError("Expense not found.")
-        _check_open_period(db, expense.incurred_on)
+        _check_open_period(db, expense.accounting_date or expense.incurred_on)
         if expense.status == "VOID":
             raise FinanceError("This expense is already void.")
         if _expense_paid_total(db, expense_id) > 0:
@@ -1030,6 +1084,7 @@ def list_other_income(
 
 
 def void_other_income(income_id: int, reason: str, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     reason = (reason or "").strip()
     if not reason:
         raise FinanceError("A documented reason is required to void an income record.")
@@ -1037,7 +1092,7 @@ def void_other_income(income_id: int, reason: str, actor: str | None = None) -> 
         income = db.get(OtherIncome, income_id)
         if not income:
             raise FinanceError("Other income record not found.")
-        _check_open_period(db, income.received_at)
+        _check_open_period(db, income.accounting_date or income.received_at)
         if income.status == "VOID":
             raise FinanceError("This income record is already void.")
         income.status = "VOID"
@@ -1173,6 +1228,7 @@ def list_refunds(status: str | None = None) -> list[dict]:
 
 
 def reject_refund(refund_id: int, reason: str, actor: str | None = None) -> None:
+    require_authenticated_administrator()
     reason = (reason or "").strip()
     if not reason:
         raise FinanceError("A documented reason is required to reject a refund.")

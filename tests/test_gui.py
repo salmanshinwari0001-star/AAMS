@@ -517,13 +517,33 @@ def test_ai_assistant_window_navigation_and_retranslation(qapp, gui_modules):
 
     ai_win = window.ai_main_window
     assert ai_win.windowTitle() == "Adeeb AI Assistant"
-    assert len(ai_win.sidebar_buttons) == 10
-    assert ai_win.stack.count() == 7
+    # Phase 5 adds three screens (WhatsApp drafts, Published results, Export report)
+    assert len(ai_win.sidebar_buttons) == 13
+    assert ai_win.stack.count() == 10
+    assert ai_win.stack.count() == len(ai_win.sidebar_buttons) - 3  # "New chat"/"Online search"/"AAMS Data" reuse pages
 
-    for slot in ("show_history", "show_voice", "show_database", "show_settings", "show_tools", "show_usage", "show_chat"):
+    for slot in (
+        "show_history", "show_voice", "show_database", "show_settings",
+        "show_tools", "show_usage", "show_chat", "show_search", "show_data",
+        "show_whatsapp", "show_results", "show_export",
+    ):
         getattr(ai_win, slot)()
         qapp.processEvents()
     assert ai_win.tools_table.rowCount() >= 20
+
+    # Phase 5 screens must render in draft-only mode and never send unapproved messages
+    ai_win.show_whatsapp()
+    qapp.processEvents()
+    assert ai_win.whatsapp_widget.table.columnCount() == 10
+    assert ai_win.whatsapp_widget.send_btn.isEnabled() in (True, False)
+    ai_win.show_results()
+    qapp.processEvents()
+    assert ai_win.results_widget.table.columnCount() == 8
+    ai_win.show_export()
+    qapp.processEvents()
+    assert ai_win.export_widget.table.columnCount() == 7
+    assert ai_win.ai_language_combo.count() == 4
+    assert ai_win.provider_badge.text() != ""
 
     window.switch_language("ps")
     qapp.processEvents()

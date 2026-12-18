@@ -99,6 +99,9 @@ class MonthlyFeeCharge(Base):
     due_date: Mapped[date] = mapped_column(Date, nullable=False)
     amount_due: Mapped[Decimal] = mapped_column(Numeric(12,2), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # Accounting date (YYYY-MM-DD) is the first day of the billing month; closed-period
+    # guards key off this real accounting date, never the row-entry timestamp.
+    accounting_date: Mapped[str | None] = mapped_column(String(10))
 
 class Payment(Base):
     __tablename__ = "payments"
@@ -113,6 +116,8 @@ class Payment(Base):
     received_by: Mapped[str | None] = mapped_column(String(80))
     notes: Mapped[str | None] = mapped_column(Text)
     is_void: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Accounting date is the receipt date (day part of paid_at).
+    accounting_date: Mapped[str | None] = mapped_column(String(10))
 
 class PaymentAllocation(Base):
     __tablename__ = "payment_allocations"
@@ -122,6 +127,8 @@ class PaymentAllocation(Base):
     monthly_fee_charge_id: Mapped[int] = mapped_column(ForeignKey("monthly_fee_charges.id"), nullable=False)
     allocated_amount: Mapped[Decimal] = mapped_column(Numeric(12,2), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # Accounting date follows the receipt date of the payment being allocated.
+    accounting_date: Mapped[str | None] = mapped_column(String(10))
 
 class FeeAdjustment(Base):
     __tablename__ = "fee_adjustments"
@@ -134,3 +141,5 @@ class FeeAdjustment(Base):
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     approved_by: Mapped[str | None] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # Accounting date follows the accounting month of the adjusted charge.
+    accounting_date: Mapped[str | None] = mapped_column(String(10))

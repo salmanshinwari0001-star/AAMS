@@ -24,8 +24,19 @@ from app import (
     teacher_service,
     voice_service,
 )
-from app.ai import database_manager, web_search_service
+from app.ai import (
+    database_manager,
+    report_export_service,
+    results_service,
+    web_search_service,
+    whatsapp_service,
+)
 from app.ai.ai_security import wrap_untrusted_content
+from app.ai.authorization import (
+    ACTION_DRAFT,
+    ACTION_EXPORT,
+    ACTION_MESSAGE,
+)
 from app.ai.tool_registry import AIToolSpec, ToolRegistry
 from app.finance_service import _afn
 from app.migration_service import CURRENT_SCHEMA_VERSION
@@ -218,6 +229,58 @@ class ProposeBackupArgs(BaseModel):
 class ProposeResetArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(default="Requested fresh database", max_length=300)
+
+
+class PublishedResultsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    student_id: int | None = Field(default=None, ge=1, description="Student ID (optional when program_id given)")
+    program_id: int | None = Field(default=None, ge=1, description="Filter by program ID")
+    limit: int = Field(default=25, ge=1, le=100)
+
+
+class SearchReportsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(default="", max_length=100, description="Report title/code substring")
+    include_exports: bool = Field(default=False, description="Also list previous export requests")
+
+
+class ReportExportArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    report_code: str = Field(min_length=2, max_length=60, description="Report code, e.g. TEACHER_DIRECTORY")
+    export_format: Literal["CSV", "PDF"] = "CSV"
+    period_id: int | None = Field(default=None, ge=1)
+    teacher_id: int | None = Field(default=None, ge=1)
+    include_inactive: bool | None = None
+
+
+class ProposeResultEntryArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enrollment_id: int = Field(ge=1)
+    exam_title: str = Field(min_length=1, max_length=160)
+    exam_date: str = Field(description="YYYY-MM-DD")
+    total_marks: str = Field(min_length=1, max_length=20, description="Total marks, e.g. 100")
+    marks_obtained: str = Field(min_length=1, max_length=20, description="Obtained marks, e.g. 78.5")
+    subject: str | None = Field(default=None, max_length=120)
+    grade: str | None = Field(default=None, max_length=20)
+    remarks: str | None = Field(default=None, max_length=300)
+
+
+class ProposeMessageArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    student_id: int = Field(ge=1)
+    template_kind: Literal[
+        "FEE_REMINDER", "COURSE_ANNOUNCEMENT", "EXAM_RESULT", "CERTIFICATE_READY", "GENERAL"
+    ]
+    language: Literal["ps", "fa", "en"] = "ps"
+    guardian_id: int | None = Field(default=None, ge=1)
+    custom_body: str | None = Field(default=None, max_length=600, description="Required only for GENERAL")
+    context: str | None = Field(default=None, max_length=300)
+
+
+class MessageHistoryArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    guardian_id: int = Field(ge=1)
+    limit: int = Field(default=25, ge=1, le=100)
 
 
 # --------------------------------------------------------------------------- Read-only handlers
@@ -570,6 +633,55 @@ def _get_database_inventory(_args: EmptyArgs, _actor: str) -> dict[str, Any]:
     return database_manager.inspect_database_inventory()
 
 
+def _get_published_results(args: PublishedResultsArgs, _actor: str) -> dict[str, Any]:
+    if args.student_id is not None:
+        return results_service.published_results_for_student(args.student_id, limit=args.limit)
+    return results_service.list_published_results(program_id=args.program_id, limit=args.limit)
+
+
+def _search_reports(args: SearchReportsArgs, _actor: str) -> dict[str, Any]:
+    from app import teacher_reports
+
+    needle = (args.query or "").strip().lower()
+    reports = [
+        {"code": code, "title": title}
+        for code, title in teacher_reports.REPORT_DEFINITIONS
+        if not needle or needle in code.lower() or needle in title.lower()
+    ]
+    out: dict[str, Any] = {"count": len(reports), "reports": reports}
+    if args.include_exports:
+        exports = report_export_service.list_exports(limit=25)
+        out["exports"] = [
+            {"export_id": e["export_id"], "report_code": e["report_code"],
+             "format": e["export_format"], "status": e["status"], "created_at": e["created_at"]}
+            for e in exports
+        ]
+    return out
+
+
+def _get_message_history(args: MessageHistoryArgs, _actor: str) -> dict[str, Any]:
+    history = whatsapp_service.guardian_communication_history(args.guardian_id, limit=args.limit)
+    return {
+        "guardian_id": history["guardian_id"],
+        "name": history["name"],
+        "phone_verified": history["phone_verified"],
+        "count": len(history["messages"]),
+        "messages": [
+            {
+                "message_id": m["message_id"],
+                "template_kind": m["template_kind"],
+                "language": m["language"],
+                "status": m["status"],
+                "created_at": m["created_at"],
+                "approved_by": m["approved_by"],
+                "provider_message_id": m["provider_message_id"],
+                "error": m["error"],
+            }
+            for m in history["messages"]
+        ],
+    }
+
+
 def _web_search(args: WebSearchArgs, _actor: str) -> dict[str, Any]:
     return web_search_service.search_web(args.query, max_results=args.max_results)
 
@@ -651,6 +763,47 @@ def _exec_record_fee_payment(args: ProposeFeePaymentArgs, actor: str) -> dict[st
     return {"payment_id": payment_id, "receipt_no": receipt_no, "amount": args.amount}
 
 
+def _exec_record_exam_result(args: ProposeResultEntryArgs, actor: str) -> dict[str, Any]:
+    return results_service.create_result_draft(
+        enrollment_id=args.enrollment_id,
+        exam_title=args.exam_title,
+        exam_date=args.exam_date,
+        total_marks=args.total_marks,
+        marks_obtained=args.marks_obtained,
+        subject=args.subject,
+        grade=args.grade,
+        remarks=args.remarks,
+        actor=actor,
+        publish=False,
+    )
+
+
+def _exec_prepare_message(args: ProposeMessageArgs, actor: str) -> dict[str, Any]:
+    return whatsapp_service.create_draft(
+        student_id=args.student_id,
+        template_kind=args.template_kind,
+        language=args.language,
+        guardian_id=args.guardian_id,
+        custom_body=args.custom_body,
+        context=args.context,
+        created_by=actor,
+    )
+
+
+def _exec_report_export(args: ReportExportArgs, actor: str) -> dict[str, Any]:
+    params = {
+        k: v for k, v in {
+            "period_id": args.period_id,
+            "teacher_id": args.teacher_id,
+            "include_inactive": args.include_inactive,
+        }.items() if v is not None
+    }
+    request = report_export_service.request_export(
+        args.report_code, params, export_format=args.export_format, requested_by=actor
+    )
+    return report_export_service.execute_export(request["export_id"], actor=actor)
+
+
 def _exec_create_backup(args: ProposeBackupArgs, _actor: str) -> dict[str, Any]:
     return database_manager.create_managed_backup(label=args.label)
 
@@ -681,30 +834,30 @@ def _build_default_registry() -> ToolRegistry:
     read_specs = [
         AIToolSpec("search_students", "Search students by code, name, father name or phone (minimized PII).",
                    "Students", "read", SearchStudentsArgs, _search_students),
-        AIToolSpec("get_student_summary", "Get a student's enrollments, guardians and fee balance summary.",
-                   "Students", "read", StudentIdArgs, _get_student_summary),
+        AIToolSpec("get_student_summary", "Get a student's enrollments, guardians and fee balance summary (administrator authorization required because it includes a fee balance).",
+                   "Students", "read", StudentIdArgs, _get_student_summary, sensitive=True),
         AIToolSpec("list_programs_and_offerings", "List active programs, courses and class offerings.",
                    "Courses", "read", EmptyArgs, _list_programs_and_offerings),
         AIToolSpec("list_teachers", "List teachers with codes, status and effective commission percent.",
                    "Teachers", "read", ListTeachersArgs, _list_teachers),
         AIToolSpec("get_teacher_summary", "Get teacher profile counts and attendance summary.",
                    "Teachers", "read", TeacherIdArgs, _get_teacher_summary),
-        AIToolSpec("get_fee_ledger_summary", "Get aggregated monthly fee ledger counts and totals.",
-                   "Fees", "read", FeeLedgerArgs, _get_fee_ledger_summary),
-        AIToolSpec("get_student_fee_balance", "Get fee balance summary and unapplied credit for a student.",
-                   "Fees", "read", StudentIdArgs, _get_student_fee_balance),
-        AIToolSpec("get_financial_summary", "Get center financial overview in AFN for a date range.",
-                   "Finance", "read", DateRangeArgs, _get_financial_summary),
-        AIToolSpec("list_financial_accounts", "List cash/bank accounts and current AFN balances.",
-                   "Finance", "read", EmptyArgs, _list_financial_accounts),
-        AIToolSpec("list_expenses_summary", "List expenses summary and totals for a date range.",
-                   "Finance", "read", DateRangeArgs, _list_expenses_summary),
-        AIToolSpec("list_other_income_summary", "List other income summary and totals for a date range.",
-                   "Finance", "read", DateRangeArgs, _list_other_income_summary),
+        AIToolSpec("get_fee_ledger_summary", "Get aggregated monthly fee ledger counts and totals (administrator authorization required).",
+                   "Fees", "read", FeeLedgerArgs, _get_fee_ledger_summary, sensitive=True),
+        AIToolSpec("get_student_fee_balance", "Get fee balance summary and unapplied credit for a student (administrator authorization required).",
+                   "Fees", "read", StudentIdArgs, _get_student_fee_balance, sensitive=True),
+        AIToolSpec("get_financial_summary", "Get center financial overview in AFN for a date range (administrator authorization required).",
+                   "Finance", "read", DateRangeArgs, _get_financial_summary, sensitive=True),
+        AIToolSpec("list_financial_accounts", "List cash/bank accounts and current AFN balances (administrator authorization required).",
+                   "Finance", "read", EmptyArgs, _list_financial_accounts, sensitive=True),
+        AIToolSpec("list_expenses_summary", "List expenses summary and totals for a date range (administrator authorization required).",
+                   "Finance", "read", DateRangeArgs, _list_expenses_summary, sensitive=True),
+        AIToolSpec("list_other_income_summary", "List other income summary and totals for a date range (administrator authorization required).",
+                   "Finance", "read", DateRangeArgs, _list_other_income_summary, sensitive=True),
         AIToolSpec("list_financial_periods", "List financial periods and their OPEN/UNDER_REVIEW/CLOSED status.",
                    "Finance", "read", EmptyArgs, _list_financial_periods),
-        AIToolSpec("list_teacher_salaries", "List teacher salary summaries filtered by period or teacher.",
-                   "Payroll", "read", ListSalariesArgs, _list_teacher_salaries),
+        AIToolSpec("list_teacher_salaries", "List teacher salary summaries filtered by period or teacher (administrator authorization required).",
+                   "Payroll", "read", ListSalariesArgs, _list_teacher_salaries, sensitive=True),
         AIToolSpec("get_student_attendance_summary", "Get student attendance totals and attendance rate %.",
                    "Attendance", "read", AttendanceSummaryArgs, _get_student_attendance_summary),
         AIToolSpec("get_teacher_attendance_summary", "Get teacher attendance counts for a date range.",
@@ -721,6 +874,14 @@ def _build_default_registry() -> ToolRegistry:
                    "Attendance", "read", ListLeavesArgs, _list_teacher_leaves),
         AIToolSpec("get_exams_and_certificates_status", "Report implementation status of Exams and Certificates modules.",
                    "Exams & Certificates", "read", EmptyArgs, _get_exams_and_certificates_status),
+        AIToolSpec("get_published_results", "View published exam results for a student or a program.",
+                   "Exams & Certificates", "read", PublishedResultsArgs, _get_published_results,
+                   target_builder=lambda a: ("students" if a.student_id else "programs", str(a.student_id or a.program_id or ""))),
+        AIToolSpec("search_reports", "Search available AAMS reports by code or title and list recent export requests.",
+                   "Reports", "read", SearchReportsArgs, _search_reports),
+        AIToolSpec("get_guardian_message_history", "View guardian communication history summary (administrator authorization required).",
+                   "WhatsApp", "read", MessageHistoryArgs, _get_message_history, sensitive=True,
+                   target_builder=lambda a: ("guardians", str(a.guardian_id))),
         AIToolSpec("get_database_inventory", "Return privacy-safe database integrity, schema version, and table counts.",
                    "Database", "read", EmptyArgs, _get_database_inventory),
         AIToolSpec("web_search", "Search the public web and return attributed untrusted-fenced results.",
@@ -761,6 +922,18 @@ def _build_default_registry() -> ToolRegistry:
         AIToolSpec("propose_record_fee_payment", "Propose recording a student fee payment (requires administrator approval).",
                    "Fees", "admin_write", ProposeFeePaymentArgs, _exec_record_fee_payment,
                    preview_builder=lambda a: f"Record fee payment: student={a.student_id} amount={a.amount} AFN method={a.payment_method} allocations={a.allocations}"),
+        AIToolSpec("propose_result_entry", "Prepare a DRAFT result entry for an enrollment (requires approval; never auto-publishes).",
+                   "Exams & Certificates", "admin_write", ProposeResultEntryArgs, _exec_record_exam_result,
+                   preview_builder=lambda a: f"Record result draft: enrollment={a.enrollment_id} exam='{a.exam_title}' on {a.exam_date} marks={a.marks_obtained}/{a.total_marks}",
+                   action_category=ACTION_DRAFT, target_builder=lambda a: ("enrollments", str(a.enrollment_id))),
+        AIToolSpec("propose_message_draft", "Prepare a guardian WhatsApp message DRAFT for a student (requires approval; nothing is sent).",
+                   "WhatsApp", "write", ProposeMessageArgs, _exec_prepare_message,
+                   preview_builder=lambda a: f"Prepare WhatsApp DRAFT ({a.template_kind}, {a.language}) for student ID {a.student_id}",
+                   action_category=ACTION_MESSAGE, target_builder=lambda a: ("students", str(a.student_id))),
+        AIToolSpec("request_report_export", "Request and export an AAMS report to DATA_DIR/exports after approval (requires approval).",
+                   "Reports", "write", ReportExportArgs, _exec_report_export,
+                   preview_builder=lambda a: f"Export report {a.report_code} as {a.export_format}",
+                   action_category=ACTION_EXPORT, target_builder=lambda a: ("reports", a.report_code)),
         AIToolSpec("propose_create_backup", "Propose creating a verified local backup archive (requires approval).",
                    "Database", "write", ProposeBackupArgs, _exec_create_backup,
                    preview_builder=lambda a: f"Create backup archive with label '{a.label}' under DATA_DIR/backups"),

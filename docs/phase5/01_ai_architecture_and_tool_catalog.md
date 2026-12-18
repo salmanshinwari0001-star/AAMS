@@ -77,7 +77,7 @@ unless the operator explicitly enabled data sharing (privacy gate).
 
 Every decision is recorded in `ai_tool_executions` / `ai_execution_audit`.
 
-## 4. Tool catalog (33 tools)
+## 4. Tool catalog (42 tools: 27 read, 9 write, 6 admin_write)
 
 ### Read tools (run immediately; `sensitive=True` needs an Administrator)
 

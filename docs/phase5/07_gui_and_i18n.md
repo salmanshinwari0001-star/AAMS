@@ -79,7 +79,7 @@ widgets.
 * Titles: "Adeeb AI Assistant" / "د ادیب ځیرک مرستیال" / "دستیار هوشمند ادیب".
 * Existing slots still present: `show_history`, `show_voice`, `show_database`,
   `show_settings`, `show_tools`, `show_usage`, `show_chat`, plus new ones.
-* `tools_table.rowCount() >= 20` still holds (33 tools registered).
+* `tools_table.rowCount() >= 20` still holds (42 tools registered: 27 read, 9 write, 6 admin_write).
 
 ## 5. Draft-only safety in the GUI
 

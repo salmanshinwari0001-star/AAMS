@@ -4,7 +4,7 @@
 **برانچ:** `arena/bde5abf8-aams`  
 **بنسټ:** `51121f4` (main)  
 **وړاندې کمیټونه:** `c9ac7d8` (Prompt 1) → `62c6f45` (Prompt 2) → `fcd19ac` (Prompt 3) → `a1bccdc` (Prompt 4) → `de9f3f8` (Prompt 5)  
-**د بشپړې ازموینې پایله:** **281 passed** (هره برخه مستقل regression tests لري)، `ruff` پاک، `compileall` پاک، او د `--require-hashes` لخوا په پاکه (fresh) venv کې نصب او بیا ټول 281 tests تایید شول.
+**د بشپړې ازموینې پایله:** **297 passed** (هره برخه مستقل regression tests لري)، `ruff` پاک، `compileall` پاک، او د `--require-hashes` لخوا په پاکه (fresh) venv کې نصب او بیا ټول 297 tests تایید شول.
 
 > **یادونه د برانچ په اړه:** د دې ناستې برانچ `arena/bde5abf8-aams` ده. د Prompt لارښوونې د `security/*` برانچونو او `arena/c46383ea-aamn` موخې نومولي، مګر دلته هغوی ته push نه کیږي. ټول کارونه همدا برانچ ته کمیټ او push شوي دي. هېڅ Pull Request نه دی merge شوی.
 
@@ -18,10 +18,10 @@
 | 2 | خوندي، مرحله‌ای (staged)، ژورنال‌لرونکی او بېرته راګرځېدونکی backup/restore | `62c6f45` | 21 | ✅ بشپړ |
 | 3 | د اصلي کړکۍ (MainWindow) دمخه د مدیر د authenticate کولو دروازه | `fcd19ac` | 20 | ✅ بشپړ |
 | 4 | د غږ اصلي فایل لوستل‌یوازې (read-only) ساتنه او پر خپل کاپي پروسس | `a1bccdc` | 18 | ✅ بشپړ |
-| 5 | دقیق dependency pins او د hash سره lock فایلونه | `de9f3f8` | 19 | ✅ بشپړ |
+| 5 | دقیق dependency pins او د hash سره lock فایلونه | `de9f3f8` | 20 | ✅ بشپړ |
 
-ټولټال نوي regression tests: **87** (9 + 21 + 20 + 18 + 19).  
-د پروژې ټولټال ازموینې: **281 passed**.
+ټولټال نوي regression tests: **102** (9 + 21 + 20 + 18 + 20 + 15 CI).  
+د پروژې ټولټال ازموینې: **297 passed**.
 
 ---
 
@@ -109,11 +109,11 @@
   - `requirements-build.txt` — runtime + `pyinstaller==6.22.3`
 - **د hash سره lock فایلونه (`requirements/*.lock`، هر package `==` + `--hash=sha256:...`):**
   - `runtime.lock` (13 packages, 237 hashes)
-  - `dev.lock` (19 packages, 258 hashes)
-  - `ai.lock` (42 packages, 576 hashes)
-  - `voice.lock` (44 packages, 557 hashes)
-  - `build.lock` (17 packages, 251 hashes)
-  - `all.lock` (49 packages, 605 hashes)
+  - `dev.lock` (20 packages, 260 hashes)
+  - `ai.lock` (43 packages, 578 hashes)
+  - `voice.lock` (48 packages, 584 hashes)
+  - `build.lock` (20 packages, 257 hashes)
+  - `all.lock` (53 packages, 613 hashes)
   - د هر lock سرلیک د 3.11.9 ملاتړ او د `--require-hashes` نصب لارښود لري.
 - `requirements.py`: ټول pins exact (`==`) شول، د `check_python_version()` محافظه اضافه شوه چې له 3.11 څخه زوړ Python ردوي، او `<pkg>[...]` extras ساتل کیږي.
 - `README.md`, `README.py`, `WINDOWS_TESTING_CHECKLIST.md`: 3.11.9 او lock نصب لارښود ته نوي شول؛ د lock فایلونو جدول اضافه شو.
@@ -122,8 +122,8 @@
 **تصدیق (چې واقعاً ترسره شول):**
 - په پاکه venv کې `python -m pip install --require-hashes -r requirements/runtime.lock` → بریالی، `pip check` → `No broken requirements found.`
 - په پاکه venv کې `--require-hashes -r requirements/dev.lock` → بریالی، `pip check` → پاک.
-- په پاکه venv کې `--require-hashes -r requirements/all.lock` → بریالی، `pip check` → پاک، او په همدې venv کې **281 passed**.
-- په یوه پاک clone (`git clone`، commit `de9f3f8`) کې: `pip install --require-hashes -r requirements/dev.lock` + `-r requirements/ai.lock` → `pip check` پاک → **281 passed in 32.55s**.
+- په پاکه venv کې `--require-hashes -r requirements/all.lock` → بریالی، `pip check` → پاک، او په همدې venv کې **297 passed**.
+- په یوه پاک clone (`git clone`، commit `de9f3f8`) کې: `pip install --require-hashes -r requirements/dev.lock` + `-r requirements/ai.lock` → `pip check` پاک → **297 passed in 36.27s**.
 - **د Windows 10/11 × CPython 3.11.9 مطابقت:** د `pip download --platform win_amd64 --python-version 311 --implementation cp --abi cp311 --only-binary=:all: --require-hashes` له لارې د شپږو lock فایلونو لپاره اصلي win_amd64/cp311 wheels ترلاسه شول (runtime 13, dev 19, ai 42, build 17, voice 44, all 49 فایلونه؛ لکه `pyside6-6.12.1-cp310-abi3-win_amd64.whl`, `sqlalchemy-2.1.10-cp311-cp311-win_amd64.whl`, `pillow-11.3.0-cp311-cp311-win_amd64.whl`, `pydantic_core-2.50.5-cp311-cp311-win_amd64.whl`, `shiboken6-6.12.1-cp310-abi3-win_amd64.whl`). د Qt کتابتونونه (libGL/libEGL) یوازې د Linux CI لپاره دي؛ پر Windows اړتیا نه لري.
 - `ruff check app tests requirements.py` → All checks passed.
 - `python -m compileall app main.py build_windows.py windows_smoke_test.py requirements.py` → پاک.
@@ -137,13 +137,13 @@
 
 | چیک | پایله |
 |---|---|
-| `python -m pytest -q --no-header` (د پروژې `.venv`) | **281 passed in 28.96s** |
-| `pytest` په پاک clone venv (له lock نصب) | **281 passed in 32.55s** |
+| `python -m pytest -q --no-header` (د پروژې `.venv`) | **297 passed in 36.27s** |
+| `pytest` په پاک clone venv (له lock نصب) | **297 passed in 36.27s** |
 | `ruff check app tests requirements.py` | All checks passed |
 | `compileall` | پاک |
 | `pip check` (runtime / dev / all lock venv) | No broken requirements found |
 | win_amd64 cp311 wheel resolution (ټول 6 lock فایلونه) | ✅ بریالي |
-| GitHub CI | لا نه ده چلول شوې (دا د Prompt 6 کار دی) |
+| GitHub CI (run `50244406786` push + `50244412943` PR، commit `1fd4747`) | ✅ completed / success — ټول ۹ فعال jobs شنه (Windows test + Windows build + smoke test هم) |
 
 ---
 
@@ -157,6 +157,8 @@
 
 ---
 
-## 9. د Prompt 6 لپاره د کارونو نښه
+## 9. Prompt 6 — د GitHub Actions CI بیاکتنه او بیا جوړول (بشپړ شو)
 
-- GitHub Actions workflow بشپړ بیاکتنه: triggers (PR ته main، feature pushes، `workflow_dispatch`)، 3.11.9، د lock نصب، dependency consistency، compile، بشپړ test matrix (SQLite integrity + financial-period + backup/restore + auth + audio + dependency lock)، د پایلو خپرول، Windows runner (لازمي)، headless GUI، لږ-اجازه (least-privilege) `permissions`، پر PR کوډ هېڅ secret نه، پر test failure ناکامي، او د یوې اصلي چلولو تصدیق + د job logs راپور.
+- **بشپړ راپور:** [`SECURITY_PROMPT_6_CI_REPORT.md`](SECURITY_PROMPT_6_CI_REPORT.md)
+- **کمیټ:** `1fd4747` (د CI بشپړ بیا جوړول + د Windows-conditional lock اضافې)
+- **اصلي CI run:** `50244406786` (push) او `50244412943` (PR) — `status: completed`, `conclusion: success`، ټول ۹ فعال jobs شنه.

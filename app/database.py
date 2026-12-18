@@ -380,9 +380,12 @@ def install_teacher_payroll_guards(connection) -> None:
 def initialize_database() -> None:
     # Import model modules so their tables register before the additive migration runner.
     import app.academic_models as _academic_models  # noqa: F401
+    import app.export_models as _export_models  # noqa: F401
     import app.fee_models as _fee_models  # noqa: F401
     import app.finance_models as _finance_models  # noqa: F401
+    import app.messaging_models as _messaging_models  # noqa: F401
     import app.models as _student_models  # noqa: F401
+    import app.results_models as _results_models  # noqa: F401
     from app.migration_service import upgrade_database
 
     upgrade_database(engine)

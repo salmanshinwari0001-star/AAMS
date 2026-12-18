@@ -7,9 +7,12 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 import app.academic_models
+import app.export_models
 import app.fee_models
 import app.finance_models
-import app.models  # noqa: F401
+import app.messaging_models
+import app.models
+import app.results_models  # noqa: F401
 from app import (
     student_service,
 )

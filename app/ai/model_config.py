@@ -28,6 +28,7 @@ SearchProviderType = Literal["duckduckgo", "custom_json"]
 LanguageType = Literal["ps", "fa", "en"]
 SttEngineType = Literal["faster_whisper", "disabled"]
 TtsEngineType = Literal["auto", "pyttsx3", "windows_sapi", "disabled"]
+WhatsAppProviderType = Literal["draft_only", "meta_cloud"]
 
 
 class AISettings(BaseModel):
@@ -62,6 +63,40 @@ class AISettings(BaseModel):
 
     ui_language: LanguageType = "en"
     allow_write_proposals: bool = True
+
+    # Explicit privacy approval required before ANY student data may be sent to
+    # an external (non-loopback) AI provider. Local Ollama never needs this.
+    external_provider_approved: bool = False
+
+    # Retention policy for the local AI assistant database (Phase 5, Task 9).
+    ai_conversation_retention_days: int = Field(default=90, ge=1, le=3650)
+    ai_audit_retention_days: int = Field(default=365, ge=1, le=3650)
+
+    # WhatsApp Business integration (Phase 5, Task 7). Draft-only by default:
+    # no message is ever transmitted unless an official provider is configured.
+    whatsapp_enabled: bool = False
+    whatsapp_provider: WhatsAppProviderType = "draft_only"
+    whatsapp_api_base: str = Field(default="https://graph.facebook.com", max_length=255)
+    whatsapp_api_version: str = Field(default="v20.0", max_length=20)
+    whatsapp_phone_number_id: str = Field(default="", max_length=64)
+    whatsapp_access_token_env_var: str = Field(default="AMS_WHATSAPP_TOKEN", max_length=80)
+    whatsapp_sender_label: str = Field(default="", max_length=120)
+    whatsapp_default_language: LanguageType = "ps"
+
+    @field_validator("whatsapp_api_base")
+    @classmethod
+    def check_whatsapp_endpoint(cls, value: str) -> str:
+        if not value:
+            return "https://graph.facebook.com"
+        parsed = urlparse(value)
+        is_loopback = parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname:
+            raise ValueError("WhatsApp API endpoint must be a valid http(s) URL.")
+        if parsed.scheme == "http" and not is_loopback:
+            raise ValueError("WhatsApp API endpoint must use https:// (http is allowed only on localhost).")
+        if parsed.username or parsed.password:
+            raise ValueError("Do not embed credentials inside the WhatsApp API endpoint URL.")
+        return value.rstrip("/")
 
     @field_validator("ollama_host")
     @classmethod
@@ -200,6 +235,40 @@ def get_api_key(settings: AISettings | None = None, provider: str | None = None)
     return stored or None
 
 
+def get_whatsapp_token(settings: AISettings | None = None) -> str | None:
+    """Resolve the WhatsApp Business access token from environment or secrets file."""
+    cfg = settings or load_ai_settings()
+    candidates = [cfg.whatsapp_access_token_env_var, "AMS_WHATSAPP_TOKEN", "WHATSAPP_ACCESS_TOKEN"]
+    for env_name in candidates:
+        if not env_name:
+            continue
+        value = os.environ.get(env_name, "").strip()
+        if value:
+            return value
+    stored = _read_secrets_file().get("whatsapp", "").strip()
+    return stored or None
+
+
+def save_whatsapp_token(access_token: str | None) -> None:
+    """Store (or clear) the WhatsApp Business access token outside Git."""
+    secrets = _read_secrets_file()
+    cleaned = (access_token or "").strip()
+    if cleaned:
+        secrets["whatsapp"] = cleaned
+    else:
+        secrets.pop("whatsapp", None)
+    path = get_secrets_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".json.tmp")
+    temp.write_text(json.dumps(secrets, indent=2), encoding="utf-8")
+    try:
+        if os.name != "nt":
+            os.chmod(temp, 0o600)
+    except OSError:
+        pass
+    os.replace(temp, path)
+
+
 def mask_secret(value: str | None) -> str:
     """Return a non-sensitive display mask for UI fields."""
     if not value:
@@ -246,6 +315,16 @@ def check_model_availability(settings: AISettings | None = None, *, timeout: flo
             "provider": cfg.provider,
             "models": [],
             "message": f"API key missing for provider '{cfg.provider}'. Configure it in AI Settings or environment variables.",
+        }
+    if not cfg.external_provider_approved:
+        return {
+            "available": False,
+            "provider": cfg.provider,
+            "models": [],
+            "message": (
+                "External AI provider requires explicit privacy approval in AI Settings "
+                "before any data is sent. Local Ollama works fully offline."
+            ),
         }
     if cfg.provider == "openai_compatible":
         if not cfg.remote_api_base:

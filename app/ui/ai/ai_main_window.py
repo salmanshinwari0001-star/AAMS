@@ -34,7 +34,10 @@ from app.ui.ai.approval_dialog import ApprovalDialog
 from app.ui.ai.chat_history_widget import ChatHistoryWidget
 from app.ui.ai.chat_widget import ChatWidget
 from app.ui.ai.database_manager_widget import DatabaseManagerWidget
+from app.ui.ai.report_export_widget import ReportExportWidget
+from app.ui.ai.results_widget import ResultsWidget
 from app.ui.ai.voice_widget import VoiceWidget
+from app.ui.ai.whatsapp_widget import WhatsAppWidget
 from app.ui.ai.workers import TaskWorker
 
 SIDEBAR_KEYS: tuple[tuple[str, str], ...] = (
@@ -47,6 +50,9 @@ SIDEBAR_KEYS: tuple[tuple[str, str], ...] = (
     ("Database Manager", "show_database"),
     ("Model settings", "show_settings"),
     ("AI Tools", "show_tools"),
+    ("WhatsApp messages", "show_whatsapp"),
+    ("Published results", "show_results"),
+    ("Export report", "show_export"),
     ("Usage and activity", "show_usage"),
 )
 
@@ -89,10 +95,19 @@ class AIMainWindow(QMainWindow):
         self.theme_btn.clicked.connect(self.toggle_theme)
         self.settings_btn = QPushButton()
         self.settings_btn.clicked.connect(self.show_settings)
+        self.ai_language_label = QLabel()
+        self.ai_language_combo = QComboBox()
+        for label, code in (("Follow UI language", ""), ("English", "en"), ("پښتو", "ps"), ("دري", "fa")):
+            self.ai_language_combo.addItem(label, code)
+        self.ai_language_combo.currentIndexChanged.connect(self._on_ai_language_changed)
+        self.provider_badge = QLabel()
         topbar.addWidget(self.title_label)
         topbar.addStretch(1)
         topbar.addWidget(self.online_badge)
+        topbar.addWidget(self.provider_badge)
         topbar.addWidget(self.model_badge)
+        topbar.addWidget(self.ai_language_label)
+        topbar.addWidget(self.ai_language_combo)
         topbar.addWidget(self.language_btn)
         topbar.addWidget(self.theme_btn)
         topbar.addWidget(self.settings_btn)
@@ -140,6 +155,9 @@ class AIMainWindow(QMainWindow):
 
         self.tools_page = self._build_tools_page()
         self.usage_page = self._build_usage_page()
+        self.whatsapp_widget = WhatsAppWidget(self)
+        self.results_widget = ResultsWidget(self)
+        self.export_widget = ReportExportWidget(self)
 
         self.stack.addWidget(self.chat_widget)       # 0
         self.stack.addWidget(self.history_widget)    # 1
@@ -148,6 +166,9 @@ class AIMainWindow(QMainWindow):
         self.stack.addWidget(self.settings_widget)   # 4
         self.stack.addWidget(self.tools_page)        # 5
         self.stack.addWidget(self.usage_page)        # 6
+        self.stack.addWidget(self.whatsapp_widget)   # 7
+        self.stack.addWidget(self.results_widget)    # 8
+        self.stack.addWidget(self.export_widget)     # 9
         splitter.addWidget(self.stack)
 
         # Right context panel
@@ -260,6 +281,8 @@ class AIMainWindow(QMainWindow):
         self.tools_table.setHorizontalHeaderLabels([i18n.t(h) for h in self.TOOL_HEADERS])
         self.usage_refresh_btn.setText(i18n.t("Refresh"))
         self.usage_table.setHorizontalHeaderLabels([i18n.t(h) for h in self.USAGE_HEADERS])
+        self.ai_language_label.setText(i18n.t("AI language"))
+        self.ai_language_combo.setItemText(0, i18n.t("Follow UI language"))
         self.ctx_group.setTitle(i18n.t("Context"))
         for key, lbl in self.ctx_labels.items():
             lbl.setText(i18n.t(key))
@@ -271,6 +294,9 @@ class AIMainWindow(QMainWindow):
         self.voice_widget.retranslate()
         self.db_widget.retranslate()
         self.settings_widget.retranslate()
+        self.whatsapp_widget.retranslate()
+        self.results_widget.retranslate()
+        self.export_widget.retranslate()
         self._refresh_tools()
         self._refresh_usage()
         self._refresh_approvals()
@@ -282,6 +308,34 @@ class AIMainWindow(QMainWindow):
         self.chat_widget.set_model_label(model_text)
         status_text = i18n.t("Online") if self._is_online else i18n.t("Offline")
         self.online_badge.setText(status_text)
+        try:
+            status = self.assistant.provider_status()
+            cfg_ok = bool(status.get("configured"))
+            external = bool(status.get("external"))
+            approval_needed = bool(status.get("privacy_approval_required"))
+            if not cfg_ok:
+                badge = i18n.t("Offline")
+                tip = status.get("reason") or ""
+            elif external and approval_needed:
+                badge = "External (not approved)"
+                tip = i18n.t("Allow data sharing with external AI provider") + " — AI Settings"
+            elif external:
+                badge = "External (approved)"
+                tip = status.get("reason") or ""
+            else:
+                badge = "Local (Ollama)"
+                tip = status.get("reason") or ""
+            self.provider_badge.setText(badge)
+            self.provider_badge.setToolTip(tip)
+        except Exception:  # noqa: BLE001 -- provider badge must never break the window
+            self.provider_badge.setText("")
+
+    def _on_ai_language_changed(self, _index: int) -> None:
+        """Remember the selected AI response language (separate from the UI language)."""
+        self._ai_language = self.ai_language_combo.currentData() or None
+
+    def _selected_ai_language(self) -> str | None:
+        return self.ai_language_combo.currentData() or None
 
     def _check_online_async(self) -> None:
         if self._net_worker and self._net_worker.isRunning():
@@ -434,6 +488,18 @@ class AIMainWindow(QMainWindow):
         self.chat_widget.set_web_search_checked(False)
         self.stack.setCurrentIndex(0)
 
+    def show_whatsapp(self) -> None:
+        self.whatsapp_widget.refresh()
+        self.stack.setCurrentIndex(7)
+
+    def show_results(self) -> None:
+        self.results_widget.refresh()
+        self.stack.setCurrentIndex(8)
+
+    def show_export(self) -> None:
+        self.export_widget.refresh()
+        self.stack.setCurrentIndex(9)
+
     def show_database(self) -> None:
         self.db_widget.refresh_sync()
         self.stack.setCurrentIndex(3)
@@ -476,6 +542,7 @@ class AIMainWindow(QMainWindow):
             entity_context=entity,
             attachment_paths=attachments,
             use_web_search=use_web,
+            language=self._selected_ai_language(),
             pass_progress=True,
             pass_cancel=True,
             parent=self,

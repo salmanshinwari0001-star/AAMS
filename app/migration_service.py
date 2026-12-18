@@ -10,7 +10,7 @@ from sqlalchemy import Engine, text
 
 from app.database import Base
 
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 11
 
 
 def _migration_1_initial_metadata(connection) -> None:
@@ -370,6 +370,31 @@ def _migration_10_student_leaves(connection) -> None:
     Base.metadata.create_all(connection, tables=[Base.metadata.tables["student_leaves"]])
 
 
+def _migration_11_ai_communications(connection) -> None:
+    """Add Phase 5 WhatsApp messaging, consent, published results and export tables.
+
+    Additive only: no existing table, column or row is changed. These tables
+    support draft-only WhatsApp messaging, explicit consent tracking,
+    read-only published result lookups and approval-gated report exports.
+    """
+    import app.export_models
+    import app.messaging_models
+    import app.results_models  # noqa: F401
+
+    Base.metadata.create_all(connection, tables=[
+        Base.metadata.tables[name]
+        for name in (
+            "whatsapp_consents", "whatsapp_messages", "exam_results", "report_exports",
+        )
+    ])
+    connection.exec_driver_sql(
+        "CREATE TRIGGER IF NOT EXISTS trg_whatsapp_message_no_delete_sent "
+        "BEFORE DELETE ON whatsapp_messages "
+        "WHEN OLD.status IN ('SUBMITTED','SENT','DELIVERED','READ') "
+        "BEGIN SELECT RAISE(ABORT, 'sent WhatsApp messages cannot be deleted'); END"
+    )
+
+
 MIGRATIONS = {
     1: _migration_1_initial_metadata,
     2: _migration_2_teacher_commission,
@@ -381,6 +406,7 @@ MIGRATIONS = {
     8: _migration_8_app_settings,
     9: _migration_9_teacher_management,
     10: _migration_10_student_leaves,
+    11: _migration_11_ai_communications,
 }
 
 
@@ -388,9 +414,12 @@ def upgrade_database(engine: Engine, target_version: int = CURRENT_SCHEMA_VERSIO
     # Register every model table before the initial schema migration, including
     # when callers use this migration API directly on a brand-new database.
     import app.academic_models
+    import app.export_models
     import app.fee_models
     import app.finance_models
-    import app.models  # noqa: F401
+    import app.messaging_models
+    import app.models
+    import app.results_models  # noqa: F401
 
     if target_version < 0 or target_version > CURRENT_SCHEMA_VERSION:
         raise ValueError("Unsupported schema migration target.")

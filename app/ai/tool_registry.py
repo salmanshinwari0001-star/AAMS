@@ -19,6 +19,11 @@ from pydantic import BaseModel, ValidationError
 from app.ai import approval_service
 from app.ai import conversation_service as conv
 from app.ai.ai_security import is_forbidden_operation, redact_secrets
+from app.ai.authorization import (
+    ACTION_READ,
+    arguments_fingerprint,
+    get_authorization_service,
+)
 
 PermissionLevel = Literal["read", "write", "admin_write"]
 
@@ -37,6 +42,10 @@ class AIToolSpec:
     handler: Callable[[BaseModel, str], Any]
     preview_builder: Callable[[BaseModel], str] | None = None
     enabled_by_default: bool = True
+    # Phase 5 additions: deterministic authorization + audit metadata.
+    action_category: str = ACTION_READ
+    sensitive: bool = False
+    target_builder: Callable[[BaseModel], tuple[str | None, str | None]] | None = None
 
 
 _JSON_TYPE_MAP = {
@@ -106,6 +115,8 @@ class ToolRegistry:
                 "enabled": self._enabled.get(spec.name, False),
                 "requires_approval": spec.permission != "read",
                 "requires_admin": spec.permission == "admin_write",
+                "action_category": spec.action_category,
+                "sensitive": bool(spec.sensitive),
             }
             for spec in sorted(self._tools.values(), key=lambda s: (s.module, s.permission, s.name))
         ]
@@ -119,19 +130,47 @@ class ToolRegistry:
         conversation_id: int | None = None,
         allow_write_proposals: bool = True,
         approved_execution: bool = False,
+        approved_by: str | None = None,
     ) -> dict[str, Any]:
-        """Validate args and run read tools or queue write tools for human approval."""
+        """Validate args, enforce authorization, and run reads or queue writes.
+
+        Deterministic controls (never model-decided):
+        1. The tool must exist in the allowlist and be enabled.
+        2. Arguments are validated by strict Pydantic schemas (``extra="forbid"``).
+        3. ``AdminAuthorizationService`` decides whether the caller may run a
+           sensitive read tool (fee/finance/payroll/communication data requires a
+           configured Administrator).
+        4. Write/admin_write tools never execute here: they queue a PENDING
+           approval request. Only ``execute_approved`` (called by the human
+           approval workflow with the confirming administrator) runs them.
+        5. Every call is recorded in ``ai_tool_executions`` / ``ai_execution_audit``.
+        """
         spec = self._tools.get(name)
         if spec is None:
             conv.log_activity(
                 "TOOL_BLOCKED", tool_name=name, status="BLOCKED",
                 detail="Unknown or disallowed tool requested.",
             )
+            conv.record_tool_execution(
+                tool_name=str(name)[:80], action_category="BLOCKED", status="BLOCKED",
+                conversation_id=conversation_id, error_code="UNKNOWN_TOOL",
+                detail="Unknown or disallowed tool requested.",
+            )
             raise ToolRegistryError(f"Tool '{name}' is not allowed or does not exist.")
+        target_type, target_id = self._target(spec, raw_args or {})
+        authorization_service = get_authorization_service()
+        admin_id = authorization_service.authenticated_administrator_id()
         if not self._enabled.get(name, False) and not approved_execution:
             conv.log_activity(
                 "TOOL_BLOCKED", module=spec.module, tool_name=name, status="BLOCKED",
                 detail="Tool is disabled.",
+            )
+            conv.record_tool_execution(
+                tool_name=name, action_category=spec.action_category, status="BLOCKED",
+                conversation_id=conversation_id, actor_administrator_id=admin_id,
+                permission=spec.permission, target_entity_type=target_type,
+                target_entity_id=target_id, error_code="TOOL_DISABLED",
+                detail="Tool is disabled in the registry.",
             )
             raise ToolRegistryError(f"Tool '{name}' is currently disabled.")
 
@@ -143,7 +182,33 @@ class ToolRegistry:
                 "TOOL_INVALID_ARGS", module=spec.module, tool_name=name, status="INVALID",
                 detail=redact_secrets(msg),
             )
+            conv.record_tool_execution(
+                tool_name=name, action_category=spec.action_category, status="REJECTED",
+                conversation_id=conversation_id, actor_administrator_id=admin_id,
+                permission=spec.permission, target_entity_type=target_type,
+                target_entity_id=target_id, error_code="INVALID_ARGUMENTS",
+                detail=f"Invalid arguments: {msg}",
+            )
             raise ToolRegistryError(f"Invalid arguments for '{name}': {msg}") from exc
+
+        target_type, target_id = self._target(spec, validated)
+
+        # Deterministic authorization for read tools (write tools are queued, not executed).
+        if spec.permission == "read":
+            decision = authorization_service.check_read(module=spec.module, sensitive=bool(spec.sensitive))
+            if not decision.allowed:
+                conv.log_activity(
+                    "TOOL_BLOCKED", module=spec.module, tool_name=name, status="BLOCKED",
+                    detail="Administrator authorization required for sensitive read.",
+                )
+                conv.record_tool_execution(
+                    tool_name=name, action_category=spec.action_category, status="BLOCKED",
+                    conversation_id=conversation_id, actor_administrator_id=None,
+                    permission=spec.permission, target_entity_type=target_type,
+                    target_entity_id=target_id, error_code="ADMIN_AUTHORIZATION_REQUIRED",
+                    detail=decision.reason,
+                )
+                raise ToolRegistryError(decision.reason)
 
         # Write and admin_write tools ALWAYS require approval before running.
         if spec.permission != "read" and not approved_execution:
@@ -151,6 +216,13 @@ class ToolRegistry:
                 conv.log_activity(
                     "TOOL_BLOCKED", module=spec.module, tool_name=name, status="BLOCKED",
                     detail="Write proposals disabled in settings.",
+                )
+                conv.record_tool_execution(
+                    tool_name=name, action_category=spec.action_category, status="BLOCKED",
+                    conversation_id=conversation_id, actor_administrator_id=admin_id,
+                    permission=spec.permission, target_entity_type=target_type,
+                    target_entity_id=target_id, error_code="WRITE_PROPOSALS_DISABLED",
+                    detail="Write proposals are disabled in AI Settings.",
                 )
                 return {
                     "status": "blocked",
@@ -172,12 +244,22 @@ class ToolRegistry:
                 conversation_id=conversation_id,
                 requested_by=actor,
             )
+            conv.record_tool_execution(
+                tool_name=name, action_category=spec.action_category, status="QUEUED",
+                conversation_id=conversation_id, actor_administrator_id=admin_id,
+                permission=spec.permission, target_entity_type=target_type,
+                target_entity_id=target_id, approval_status="PENDING",
+                approval_id=approval_id, error_code=None,
+                parameters=_audit_parameters(validated, spec),
+                detail=f"approval_id={approval_id} permission={spec.permission}",
+            )
             return {
                 "status": "approval_required",
                 "approval_id": approval_id,
                 "tool": name,
                 "module": spec.module,
                 "permission": spec.permission,
+                "action_category": spec.action_category,
                 "preview": preview,
                 "message": (
                     f"Action queued for human approval (ID #{approval_id}). "
@@ -185,15 +267,47 @@ class ToolRegistry:
                 ),
             }
 
+        # --- Execution path (read tools, or an approved write executed by a human) ---
+        if spec.permission != "read" and approved_execution and not approved_by:
+            conv.record_tool_execution(
+                tool_name=name, action_category=spec.action_category, status="BLOCKED",
+                conversation_id=conversation_id, actor_administrator_id=admin_id,
+                permission=spec.permission, target_entity_type=target_type,
+                target_entity_id=target_id, error_code="NO_HUMAN_APPROVER",
+                detail="Approved execution requires the confirming human administrator name.",
+            )
+            raise ToolRegistryError(
+                "Write tools require an explicit human approver; AI cannot execute its own action."
+            )
+
+        execution_id = conv.record_tool_execution(
+            tool_name=name,
+            action_category=spec.action_category,
+            status="RUNNING",
+            conversation_id=conversation_id,
+            actor_administrator_id=admin_id,
+            permission=spec.permission,
+            target_entity_type=target_type,
+            target_entity_id=target_id,
+            arguments_fingerprint=arguments_fingerprint(validated.model_dump(mode="json")),
+            parameters=_audit_parameters(validated, spec),
+            approval_status="APPROVED" if approved_execution and spec.permission != "read" else None,
+            detail=f"permission={spec.permission} actor={actor}",
+        )
         started = time.monotonic()
         try:
-            data = spec.handler(validated, actor)
+            data = spec.handler(validated, approved_by or actor)
             elapsed_ms = int((time.monotonic() - started) * 1000)
             serialized = redact_secrets(json.dumps(data, ensure_ascii=False, default=str))
             conv.log_activity(
                 "TOOL_EXECUTED", module=spec.module, tool_name=name, status="OK",
                 duration_ms=elapsed_ms, char_count=len(serialized),
-                detail=f"permission={spec.permission} actor={actor}",
+                detail=f"permission={spec.permission} actor={approved_by or actor}",
+            )
+            conv.complete_tool_execution(
+                execution_id, status="EXECUTED",
+                approval_status="APPROVED" if approved_execution and spec.permission != "read" else None,
+                detail=f"permission={spec.permission} actor={approved_by or actor}",
             )
             return {"status": "ok", "tool": name, "data": json.loads(serialized)}
         except Exception as exc:
@@ -203,11 +317,38 @@ class ToolRegistry:
                 "TOOL_FAILED", module=spec.module, tool_name=name, status="FAILED",
                 duration_ms=elapsed_ms, detail=err,
             )
+            conv.complete_tool_execution(
+                execution_id, status="FAILED", error_code=type(exc).__name__,
+                detail=err,
+            )
             raise ToolRegistryError(err) from exc
 
+    @staticmethod
+    def _target(spec: AIToolSpec, values: Any) -> tuple[str | None, str | None]:
+        """Best-effort (entity_type, entity_id) for the execution audit trail."""
+        if spec.target_builder is not None:
+            try:
+                if isinstance(values, BaseModel):
+                    return spec.target_builder(values)
+            except Exception:  # noqa: BLE001 -- audit metadata must never break a tool
+                return (spec.module, None)
+            return (spec.module, None)
+        entity_type = spec.module
+        entity_id = None
+        if isinstance(values, dict):
+            for key in ("student_id", "teacher_id", "enrollment_id", "result_id", "message_id", "export_id"):
+                if values.get(key) is not None:
+                    entity_id = str(values[key])
+                    break
+        return (entity_type, entity_id)
+
     def execute_approved(self, name: str, args: dict[str, Any], actor: str) -> Any:
-        """Internal callback used strictly by ``approval_service.approve_and_execute``."""
-        outcome = self.invoke(name, args, actor=actor, approved_execution=True)
+        """Internal callback used strictly by ``approval_service.approve_and_execute``.
+
+        ``actor`` is the confirming human administrator recorded by the approval
+        workflow; the AI assistant itself can never reach this method.
+        """
+        outcome = self.invoke(name, args, actor=actor, approved_execution=True, approved_by=actor)
         return outcome.get("data")
 
     def to_smolagents_tools(self, *, conversation_id: int | None = None,
@@ -271,3 +412,25 @@ class ToolRegistry:
             _BoundTool.__name__ = f"AAMSTool_{tool_spec.name}"
             wrapped.append(_BoundTool())
         return wrapped
+
+_SENSITIVE_PARAM_KEYS = {"query", "phone", "email", "notes", "reason", "description", "body", "message"}
+
+
+def _audit_parameters(validated: BaseModel, spec: AIToolSpec) -> dict[str, Any]:
+    """Return an allow-listed, privacy-minimized argument snapshot for audit.
+
+    Free-text fields that may contain personal data are replaced by a short
+    fingerprint so the audit trail never accumulates student names or notes.
+    """
+    dumped = validated.model_dump(mode="json")
+    safe: dict[str, Any] = {}
+    for key, value in dumped.items():
+        if key in _SENSITIVE_PARAM_KEYS and value not in (None, ""):
+            safe[key] = f"<redacted:{arguments_fingerprint({key: value})}>"
+        elif isinstance(value, (int, float, bool)) or value is None:
+            safe[key] = value
+        elif isinstance(value, dict):
+            safe[key] = f"<map:{len(value)} entries>"
+        else:
+            safe[key] = str(value)[:80]
+    return safe

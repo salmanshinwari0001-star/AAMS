@@ -143,7 +143,7 @@
 | `compileall` | پاک |
 | `pip check` (runtime / dev / all lock venv) | No broken requirements found |
 | win_amd64 cp311 wheel resolution (ټول 6 lock فایلونه) | ✅ بریالي |
-| GitHub CI (run `50244406786` push + `50244412943` PR، commit `1fd4747`) | ✅ completed / success — ټول ۹ فعال jobs شنه (Windows test + Windows build + smoke test هم) |
+| GitHub CI (run `50244406786`/`50246205657` push + `50244412943`/`50246211737` PR، commit `1fd4747`/`862b3b7`) | ✅ completed / success — ټول ۹ فعال jobs شنه (Windows test + Windows build + smoke test هم) |
 
 ---
 

@@ -3,7 +3,7 @@
 **نېټه:** 2026-12-18  
 **برانچ:** `arena/bde5abf8-aams` (کارن ته push شوې؛ PR #3 خلاص او `MERGEABLE` دی — هېڅکله نه دی merge شوی)  
 **کمیټ:** `1fd4747` — `fix(ci): lock Windows-only conditional dependencies with environment markers`  
-**د CI اصلي چلونې ID:** `50244406786` (push) او `50244412943` (pull_request) — دواړه پر همدې `1fd4747` commit  
+**د CI اصلي چلونې ID:** `50244406786` (push) او `50244412943` (PR) پر `1fd4747`؛ او د وروستي commit `862b3b7` لپاره `50246205657` (push) او `50246211737` (PR) — ټولې `completed / success`  
 **د چلونې پایله:** **status = completed, conclusion = success** (ټول ۹ فعال jobs بریالي؛ `Publish Windows package to release` یوازې پر `main` push چلیږي، نو دلته `skipped` دی).
 
 ---
@@ -54,7 +54,9 @@
 ## 4. د اصلي چلونې تایید (د Prompt 6 د log راپور شرط)
 
 **Run:** https://github.com/salmanshinwari0001-star/AAMS/actions/runs/50244406786 (push، commit `1fd4747`)  
-**Run:** https://github.com/salmanshinwari0001-star/AAMS/actions/runs/50244412943 (pull_request، commit `1fd4747`)
+**Run:** https://github.com/salmanshinwari0001-star/AAMS/actions/runs/50246211737 (pull_request، commit `862b3b7`) — هم `completed / success`
+
+**Run:** https://github.com/salmanshinwari0001-star/AAMS/actions/runs/50246205657 (push، commit `862b3b7`) — هم `completed / success`
 
 | Job | پایله | موده |
 |---|---|---|

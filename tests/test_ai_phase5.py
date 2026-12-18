@@ -599,7 +599,7 @@ def test_migration_11_creates_phase5_tables_and_trigger(tmp_path):
     from app.migration_service import CURRENT_SCHEMA_VERSION, upgrade_database
 
     engine = create_engine(f"sqlite:///{tmp_path / 'p5.db'}")
-    assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 11
+    assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 12
     with engine.connect() as connection:
         tables = {row[0] for row in connection.execute(
             text("SELECT name FROM sqlite_master WHERE type='table'")

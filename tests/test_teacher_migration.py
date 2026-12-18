@@ -39,7 +39,7 @@ def test_migration_9_adds_teacher_tables_columns_and_backfills_rates():
                 "amount_minor, paid_at, payment_method, status, created_at) VALUES "
                 "(1, 1, 1, 'LEG-1', 10000, '2026-01-31T10:00:00', 'CASH', 'CONFIRMED', "
                 "'2026-01-31T10:00:00')"))
-        assert upgrade_database(engine) == 11
+        assert upgrade_database(engine) == 12
         inspector = inspect(engine)
         names = set(inspector.get_table_names())
         assert {"teacher_commission_rates", "teacher_qualifications", "teacher_documents",
@@ -73,7 +73,7 @@ def test_migration_9_adds_teacher_tables_columns_and_backfills_rates():
                 "UPDATE teacher_salaries SET status='PARTIALLY_PAID' WHERE salary_id=1"))
             connection.execute(text(
                 "UPDATE teacher_salaries SET status='APPROVED' WHERE salary_id=1"))
-        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 11
+        assert upgrade_database(engine) == CURRENT_SCHEMA_VERSION == 12
         with engine.connect() as connection:
             count = connection.execute(text(
                 "SELECT COUNT(*) FROM teacher_commission_rates")).scalar_one()
@@ -85,7 +85,7 @@ def test_migration_9_adds_teacher_tables_columns_and_backfills_rates():
 def test_migration_9_is_a_noop_on_fresh_databases():
     engine = create_engine("sqlite:///:memory:")
     try:
-        assert upgrade_database(engine) == 11
+        assert upgrade_database(engine) == 12
         inspector = inspect(engine)
         assert "teacher_salary_lines" in inspector.get_table_names()
         assert "student_leaves" in inspector.get_table_names()

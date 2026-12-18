@@ -153,29 +153,68 @@ _TRIGGERS = (
        BEGIN SELECT RAISE(ABORT, 'fee charges are immutable; use an adjustment instead'); END""",
 )
 
-def _closed_period_triggers(table: str, date_column: str) -> list[str]:
-    """Protect rows dated inside a closed period at the SQLite boundary.
+# Accounting date per financial table: the real business date of the record,
+# NOT the row-entry timestamp. Every table stores it in `accounting_date`; the
+# fallback expression is only used for legacy/raw rows whose accounting_date is
+# still NULL (the BEFORE INSERT triggers below fill it automatically).
+ACCOUNTING_DATE_FALLBACKS: dict[str, str] = {
+    "payments": "date({ref}.paid_at)",
+    "payment_allocations": (
+        "(SELECT COALESCE(p.accounting_date, date(p.paid_at)) FROM payments p "
+        "WHERE p.id = {ref}.payment_id)"
+    ),
+    "monthly_fee_charges": "printf('%04d-%02d-01', {ref}.billing_year, {ref}.billing_month)",
+    "fee_adjustments": (
+        "COALESCE((SELECT COALESCE(c.accounting_date, printf('%04d-%02d-01', c.billing_year, c.billing_month)) "
+        "FROM monthly_fee_charges c WHERE c.id = {ref}.monthly_fee_charge_id), date({ref}.created_at))"
+    ),
+    "fee_refunds": "date(COALESCE({ref}.paid_at, {ref}.created_at))",
+    "expenses": "date({ref}.incurred_on)",
+    "cash_movements": "date({ref}.occurred_at)",
+    "other_income": "date({ref}.received_at)",
+    "teacher_salaries": (
+        "COALESCE((SELECT p.period_end FROM financial_periods p WHERE p.period_id = {ref}.period_id), "
+        "date({ref}.calculated_at))"
+    ),
+    "salary_payments": "date({ref}.paid_at)",
+}
+
+
+def _closed_condition(table: str, ref: str) -> str:
+    """SQL condition: the row's accounting date lies inside a CLOSED period.
+
+    Both the explicit ``accounting_date`` column AND the record's own business
+    date are checked, so editing or forging ``accounting_date`` cannot move a
+    row out of (or into) a closed period. ``created_at`` is never used. A NULL
+    accounting_date makes the first comparison unknown, and the business-date
+    branch still applies.
+    """
+    fallback = ACCOUNTING_DATE_FALLBACKS[table].format(ref=ref)
+    return (
+        "EXISTS (SELECT 1 FROM financial_periods p WHERE p.status='CLOSED' AND ("
+        f"date({ref}.accounting_date) BETWEEN p.period_start AND p.period_end"
+        f" OR date({fallback}) BETWEEN p.period_start AND p.period_end))"
+    )
+
+
+def _closed_period_triggers(table: str) -> list[str]:
+    """Protect rows whose accounting date lies inside a closed period.
 
     INSERT and DELETE are checked against NEW / OLD respectively; UPDATE checks
-    both OLD and NEW so a row cannot be moved out of (or into) a closed period.
+    both OLD and NEW so a row can neither be edited nor moved out of (or into)
+    a closed period. The triggers are dropped and recreated so their definition
+    is upgraded on existing databases too.
     """
     rules = []
     for operation in ("INSERT", "UPDATE", "DELETE"):
         if operation == "UPDATE":
-            condition = (
-                "EXISTS (SELECT 1 FROM financial_periods p WHERE p.status='CLOSED' "
-                f"AND date(OLD.{date_column}) BETWEEN p.period_start AND p.period_end)"
-                " OR EXISTS (SELECT 1 FROM financial_periods p WHERE p.status='CLOSED' "
-                f"AND date(NEW.{date_column}) BETWEEN p.period_start AND p.period_end)"
-            )
+            condition = f"({_closed_condition(table, 'OLD')} OR {_closed_condition(table, 'NEW')})"
         else:
-            ref = "OLD" if operation == "DELETE" else "NEW"
-            condition = (
-                "EXISTS (SELECT 1 FROM financial_periods p WHERE p.status='CLOSED' "
-                f"AND date({ref}.{date_column}) BETWEEN p.period_start AND p.period_end)"
-            )
+            condition = _closed_condition(table, "OLD" if operation == "DELETE" else "NEW")
+        name = f"trg_lock_{table}_{operation.lower()}"
+        rules.append(f"DROP TRIGGER IF EXISTS {name}")
         rules.append(
-            f"CREATE TRIGGER IF NOT EXISTS trg_lock_{table}_{operation.lower()} "
+            f"CREATE TRIGGER {name} "
             f"BEFORE {operation} ON {table} WHEN {condition} "
             "BEGIN SELECT RAISE(ABORT, 'financial period is closed'); END"
         )
@@ -183,19 +222,8 @@ def _closed_period_triggers(table: str, date_column: str) -> list[str]:
 
 
 def install_financial_guards(connection) -> None:
-    for table, date_column in (
-        ("payments", "paid_at"),
-        ("payment_allocations", "created_at"),
-        ("monthly_fee_charges", "created_at"),
-        ("fee_adjustments", "created_at"),
-        ("fee_refunds", "paid_at"),
-        ("expenses", "incurred_on"),
-        ("cash_movements", "occurred_at"),
-        ("other_income", "received_at"),
-        ("teacher_salaries", "calculated_at"),
-        ("salary_payments", "paid_at"),
-    ):
-        for statement in _closed_period_triggers(table, date_column):
+    for table in ACCOUNTING_DATE_FALLBACKS:
+        for statement in _closed_period_triggers(table):
             connection.exec_driver_sql(statement)
     connection.exec_driver_sql("DROP TRIGGER IF EXISTS trg_financial_period_no_reopen")
     connection.exec_driver_sql("""CREATE TRIGGER trg_financial_period_no_reopen
@@ -268,21 +296,26 @@ def install_financial_guards(connection) -> None:
     # Indirect ways of changing a closed month's balances are blocked too:
     # a new allocation against a receipt or a new adjustment against a charge
     # recorded inside a closed period must go through a controlled correction.
-    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_payment_allocation_closed_period_insert
+    connection.exec_driver_sql("DROP TRIGGER IF EXISTS trg_payment_allocation_closed_period_insert")
+    connection.exec_driver_sql("""CREATE TRIGGER trg_payment_allocation_closed_period_insert
         BEFORE INSERT ON payment_allocations
         WHEN EXISTS (
             SELECT 1 FROM payments pay
             JOIN financial_periods p ON p.status='CLOSED'
-                 AND date(pay.paid_at) BETWEEN p.period_start AND p.period_end
+                 AND (date(pay.accounting_date) BETWEEN p.period_start AND p.period_end
+                      OR date(pay.paid_at) BETWEEN p.period_start AND p.period_end)
             WHERE pay.id = NEW.payment_id)
         BEGIN SELECT RAISE(ABORT, 'financial period is closed'); END""")
-    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS trg_fee_adjustment_closed_period_insert
+    connection.exec_driver_sql("DROP TRIGGER IF EXISTS trg_fee_adjustment_closed_period_insert")
+    connection.exec_driver_sql("""CREATE TRIGGER trg_fee_adjustment_closed_period_insert
         BEFORE INSERT ON fee_adjustments
         WHEN NEW.monthly_fee_charge_id IS NOT NULL AND EXISTS (
             SELECT 1 FROM monthly_fee_charges c
             JOIN financial_periods p ON p.status='CLOSED'
-                 AND (date(c.created_at) BETWEEN p.period_start AND p.period_end
-                      OR date(c.due_date) BETWEEN p.period_start AND p.period_end)
+                 AND (date(c.accounting_date) BETWEEN p.period_start AND p.period_end
+                      OR date(c.due_date) BETWEEN p.period_start AND p.period_end
+                      OR date(printf('%04d-%02d-01', c.billing_year, c.billing_month))
+                         BETWEEN p.period_start AND p.period_end)
             WHERE c.id = NEW.monthly_fee_charge_id)
         BEGIN SELECT RAISE(ABORT, 'financial period is closed'); END""")
     install_teacher_payroll_guards(connection)

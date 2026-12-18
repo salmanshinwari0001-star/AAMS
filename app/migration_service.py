@@ -10,7 +10,7 @@ from sqlalchemy import Engine, text
 
 from app.database import Base
 
-CURRENT_SCHEMA_VERSION = 11
+CURRENT_SCHEMA_VERSION = 12
 
 
 def _migration_1_initial_metadata(connection) -> None:
@@ -395,6 +395,70 @@ def _migration_11_ai_communications(connection) -> None:
     )
 
 
+def _migration_12_accounting_dates(connection) -> None:
+    """Add an explicit accounting_date to every financial table and backfill it.
+
+    The accounting date is the real business date of each record (receipt date,
+    billing month, incurred date, period end, ...) and is what the closed-period
+    database guards now key off. created_at remains the immutable row-entry
+    timestamp and is never used as an accounting date.
+
+    Additive and non-destructive: a new nullable column is added to each table
+    and existing rows are backfilled from their own business date. No existing
+    value is changed or removed.
+    """
+    tables = (
+        "payments", "payment_allocations", "monthly_fee_charges", "fee_adjustments",
+        "fee_refunds", "expenses", "cash_movements", "other_income",
+        "teacher_salaries", "salary_payments",
+    )
+    for table in tables:
+        columns = {row[1] for row in connection.exec_driver_sql(f"PRAGMA table_info({table})")}
+        if "accounting_date" not in columns:
+            connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN accounting_date TEXT")
+    connection.exec_driver_sql(
+        "UPDATE payments SET accounting_date = date(paid_at) WHERE accounting_date IS NULL"
+    )
+    connection.exec_driver_sql(
+        "UPDATE payment_allocations SET accounting_date = ("
+        " SELECT date(p.paid_at) FROM payments p WHERE p.id = payment_allocations.payment_id"
+        ") WHERE accounting_date IS NULL"
+    )
+    connection.exec_driver_sql(
+        "UPDATE monthly_fee_charges SET accounting_date = printf('%04d-%02d-01', billing_year, billing_month) "
+        "WHERE accounting_date IS NULL"
+    )
+    connection.exec_driver_sql(
+        "UPDATE fee_adjustments SET accounting_date = COALESCE("
+        " (SELECT c.accounting_date FROM monthly_fee_charges c WHERE c.id = fee_adjustments.monthly_fee_charge_id),"
+        " date(created_at)) WHERE accounting_date IS NULL"
+    )
+    connection.exec_driver_sql(
+        "UPDATE fee_refunds SET accounting_date = date(COALESCE(paid_at, created_at)) WHERE accounting_date IS NULL"
+    )
+    connection.exec_driver_sql(
+        "UPDATE expenses SET accounting_date = date(incurred_on) WHERE accounting_date IS NULL"
+    )
+    connection.exec_driver_sql(
+        "UPDATE cash_movements SET accounting_date = date(occurred_at) WHERE accounting_date IS NULL"
+    )
+    connection.exec_driver_sql(
+        "UPDATE other_income SET accounting_date = date(received_at) WHERE accounting_date IS NULL"
+    )
+    connection.exec_driver_sql(
+        "UPDATE teacher_salaries SET accounting_date = COALESCE("
+        " (SELECT p.period_end FROM financial_periods p WHERE p.period_id = teacher_salaries.period_id),"
+        " date(calculated_at)) WHERE accounting_date IS NULL"
+    )
+    connection.exec_driver_sql(
+        "UPDATE salary_payments SET accounting_date = date(paid_at) WHERE accounting_date IS NULL"
+    )
+    for table in tables:
+        connection.exec_driver_sql(
+            f"CREATE INDEX IF NOT EXISTS ix_{table}_accounting_date ON {table}(accounting_date)"
+        )
+
+
 MIGRATIONS = {
     1: _migration_1_initial_metadata,
     2: _migration_2_teacher_commission,
@@ -407,6 +471,7 @@ MIGRATIONS = {
     9: _migration_9_teacher_management,
     10: _migration_10_student_leaves,
     11: _migration_11_ai_communications,
+    12: _migration_12_accounting_dates,
 }
 
 

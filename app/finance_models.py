@@ -177,6 +177,8 @@ class OtherIncome(Base):
     description: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(12), nullable=False, default="PENDING")
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+    # Accounting date (YYYY-MM-DD) is the date the income was received.
+    accounting_date: Mapped[str | None] = mapped_column(String(10))
 
 
 class Refund(Base):
@@ -192,6 +194,8 @@ class Refund(Base):
     paid_at: Mapped[str | None] = mapped_column(String)
     account_id: Mapped[int | None] = mapped_column(ForeignKey("financial_accounts.account_id", ondelete="RESTRICT"))
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+    # Accounting date is the refund payout date, or the request date while pending.
+    accounting_date: Mapped[str | None] = mapped_column(String(10))
 
 
 class RefundAllocation(Base):
@@ -226,6 +230,8 @@ class Expense(Base):
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     approved_by_admin_id: Mapped[int | None] = mapped_column(ForeignKey("administrator_accounts.admin_id", ondelete="RESTRICT"))
     reason: Mapped[str | None] = mapped_column(Text)
+    # Accounting date is the date the expense was incurred.
+    accounting_date: Mapped[str | None] = mapped_column(String(10))
 
 
 class CashMovement(Base):
@@ -241,6 +247,8 @@ class CashMovement(Base):
     transfer_group_id: Mapped[str | None] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(10), nullable=False, default="CONFIRMED")
     reason: Mapped[str | None] = mapped_column(Text)
+    # Accounting date is the day the cash movement occurred.
+    accounting_date: Mapped[str | None] = mapped_column(String(10))
 
 
 class TeacherSalary(Base):
@@ -268,6 +276,8 @@ class TeacherSalary(Base):
     void_reason: Mapped[str | None] = mapped_column(Text)
     voided_at: Mapped[str | None] = mapped_column(String)
     voided_by: Mapped[str | None] = mapped_column(String(120))
+    # Accounting date is the salary period end date (the month the salary belongs to).
+    accounting_date: Mapped[str | None] = mapped_column(String(10))
 
 
 class TeacherSalaryLine(Base):
@@ -350,6 +360,8 @@ class SalaryPayment(Base):
     void_reason: Mapped[str | None] = mapped_column(Text)
     voided_at: Mapped[str | None] = mapped_column(String)
     voided_by: Mapped[str | None] = mapped_column(String(120))
+    # Accounting date is the day the salary payment was made.
+    accounting_date: Mapped[str | None] = mapped_column(String(10))
 
 
 class FinancialClose(Base):

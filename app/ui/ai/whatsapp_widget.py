@@ -143,9 +143,15 @@ class WhatsAppWidget(QWidget):
         self.consent_note = QLineEdit()
         self.consent_btn = QPushButton()
         self.consent_btn.clicked.connect(self.record_consent)
-        cons_form.addRow(i18n.t("Phone"), self.consent_phone)
-        cons_form.addRow(i18n.t("Consent"), self.consent_status)
-        cons_form.addRow(i18n.t("Notes"), self.consent_note)
+        self.consent_labels: dict[str, QLabel] = {}
+        for key, widget in (
+            ("Phone", self.consent_phone),
+            ("Consent", self.consent_status),
+            ("Notes", self.consent_note),
+        ):
+            lbl = QLabel()
+            self.consent_labels[key] = lbl
+            cons_form.addRow(lbl, widget)
         cons_form.addRow("", self.consent_btn)
         root.addWidget(self.consent_group)
 
@@ -161,6 +167,8 @@ class WhatsAppWidget(QWidget):
         for key, lbl in self.compose_labels.items():
             lbl.setText(i18n.t(key))
         self.consent_group.setTitle(i18n.t("Consent"))
+        for key, lbl in self.consent_labels.items():
+            lbl.setText(i18n.t(key))
         self.consent_btn.setText(i18n.t("Record consent"))
         self.draft_btn.setText(i18n.t("Draft message"))
         self.refresh_btn.setText(i18n.t("Refresh"))

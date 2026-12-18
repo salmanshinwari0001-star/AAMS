@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,17 @@ def get_ai_db_path() -> Path:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _loads_or(value: str | None, default: Any) -> Any:
+    """Parse persisted JSON, falling back to ``default`` on corrupt rows."""
+    if not value:
+        return default
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if isinstance(parsed, type(default)) else default
 
 
 def _connect() -> sqlite3.Connection:
@@ -269,8 +280,8 @@ def get_messages(conversation_id: int) -> list[dict[str, Any]]:
         result = []
         for row in rows:
             item = dict(row)
-            item["sources"] = json.loads(item.pop("sources_json") or "[]")
-            item["tool_calls"] = json.loads(item.pop("tool_calls_json") or "[]")
+            item["sources"] = _loads_or(item.pop("sources_json"), [])
+            item["tool_calls"] = _loads_or(item.pop("tool_calls_json"), [])
             result.append(item)
         return result
 
@@ -559,7 +570,7 @@ def purge_expired_history(*, conversation_days: int | None = None, activity_days
     act_days = int(activity_days or policy["audit_retention_days"])
     reference = (
         # .replace keeps Python 3.10 compatibility (3.10 fromisoformat rejects "Z")
-        datetime.fromisoformat(now.replace("Z", "+00:00")) if now else datetime.now(UTC)  # noqa: FURB162
+        datetime.fromisoformat(now.replace("Z", "+00:00")) if now else datetime.now(timezone.utc)  # noqa: FURB162
     )
     conv_cutoff = (reference - timedelta(days=conv_days)).isoformat(timespec="seconds")
     act_cutoff = (reference - timedelta(days=act_days)).isoformat(timespec="seconds")

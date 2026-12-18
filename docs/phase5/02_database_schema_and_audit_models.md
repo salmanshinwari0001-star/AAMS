@@ -71,7 +71,7 @@ row once it has been submitted/sent (`provider_message_id IS NOT NULL`).
 | `total_marks_minor` | Integer | marks stored ×100 |
 | `marks_obtained_minor` | Integer | 0 ≤ obtained ≤ total |
 | `grade` | String nullable | |
-| `status` | String | CHECK `DRAFT` \| `PUBLISHED` \| `ARCHIVED` |
+| `status` | String | CHECK `DRAFT` \| `PUBLISHED` \| `REVOKED` |
 | `remarks` | Text nullable | |
 | `recorded_by`, `recorded_at` | String | |
 | `published_at` | String nullable | only set by `publish_result` |
@@ -84,12 +84,15 @@ row once it has been submitted/sent (`provider_message_id IS NOT NULL`).
 | `report_code` | String | must be in `report_export_service.ALLOWED_REPORTS` |
 | `export_format` | String | `CSV` \| `PDF` |
 | `params_json` | Text | JSON params (period_id, teacher_id, …) |
-| `status` | String | CHECK `REQUESTED` \| `REJECTED` \| `EXPORTED` \| `FAILED` |
+| `status` | String | CHECK `REQUESTED` \| `APPROVED` \| `EXPORTED` \| `REJECTED` \| `FAILED` |
 | `requested_by`, `created_at` | String | |
-| `approved_by`, `executed_at` | String nullable | |
+| `completed_at` | String nullable | set on EXPORTED / REJECTED / FAILED |
 | `file_path` | Text nullable | under `DATA_DIR/exports` only |
-| `row_count` | Integer nullable | |
-| `error` | Text nullable | |
+| `error` | Text nullable | redacted failure reason |
+
+Execution is claimed atomically: the row moves `REQUESTED → APPROVED` inside the
+first transaction (so a second concurrent execution is refused), then
+`APPROVED → EXPORTED` or `APPROVED → FAILED` after the file is written.
 
 ## 3. AI assistant database tables (`conversation_service.py`)
 
@@ -159,7 +162,7 @@ ai_conversations 1 ── * ai_tool_executions 1 ── * ai_execution_audit
 ai_approvals 1 ── 1 ai_tool_executions (approval_id)
 students 1 ── * whatsapp_messages （guardian_id optional）
 students 1 ── * student_enrollments 1 ── * exam_results
-report_exports (standalone; requested_by / approved_by are actor strings)
+report_exports (standalone; requested_by is an actor string, execution actor is logged to activity)
 ```
 
 ## 6. Retention and deletion policy

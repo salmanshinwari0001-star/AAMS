@@ -33,6 +33,16 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _load_result(value: str | None) -> Any:
+    """Parse a stored tool result; ``null``/corrupt rows become ``None``."""
+    if not value:
+        return None
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def create_approval_request(
     tool_name: str,
     module: str,
@@ -86,8 +96,8 @@ def get_approval(approval_id: int) -> dict[str, Any] | None:
     if row is None:
         return None
     item = dict(row)
-    item["args"] = json.loads(item.pop("args_json") or "{}")
-    item["result"] = json.loads(item.pop("result_json") or "null")
+    item["args"] = conv._loads_or(item.pop("args_json"), {})
+    item["result"] = _load_result(item.pop("result_json"))
     return item
 
 
@@ -107,8 +117,8 @@ def list_approvals(status: str | None = None, limit: int = 100) -> list[dict[str
     items = []
     for row in rows:
         item = dict(row)
-        item["args"] = json.loads(item.pop("args_json") or "{}")
-        item["result"] = json.loads(item.pop("result_json") or "null")
+        item["args"] = conv._loads_or(item.pop("args_json"), {})
+        item["result"] = _load_result(item.pop("result_json"))
         items.append(item)
     return items
 

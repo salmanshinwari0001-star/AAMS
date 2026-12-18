@@ -74,8 +74,11 @@ def _money(value, *, allow_zero: bool = False) -> int:
         raise PayrollError("Amount must be a valid decimal AFN amount.") from exc
     if not amount.is_finite() or amount < 0 or (amount == 0 and not allow_zero):
         raise PayrollError("Amount must be greater than zero." if not allow_zero else "Amount cannot be negative.")
-    scaled = amount * PULS_PER_AFN
-    integral = scaled.quantize(Decimal(1))
+    try:
+        scaled = amount * PULS_PER_AFN
+        integral = scaled.quantize(Decimal(1))
+    except (InvalidOperation, OverflowError) as exc:
+        raise PayrollError("Amount is too large to store.") from exc
     if scaled != integral:
         raise PayrollError("Amount may have at most two decimal places.")
     return int(integral)
@@ -88,8 +91,11 @@ def _signed_money(value) -> int:
         raise PayrollError("Amount must be a valid decimal AFN amount.") from exc
     if not amount.is_finite() or amount == 0:
         raise PayrollError("Amount must be a non-zero decimal AFN amount.")
-    scaled = amount * PULS_PER_AFN
-    integral = scaled.quantize(Decimal(1))
+    try:
+        scaled = amount * PULS_PER_AFN
+        integral = scaled.quantize(Decimal(1))
+    except (InvalidOperation, OverflowError) as exc:
+        raise PayrollError("Amount is too large to store.") from exc
     if scaled != integral:
         raise PayrollError("Amount may have at most two decimal places.")
     return int(integral)
@@ -101,6 +107,8 @@ def _afn(puls: int) -> Decimal:
 
 def commission_for(base_pul: int, rate_bps: int) -> int:
     """Exact integer round-half-up commission: base * bps / 10000."""
+    if base_pul is None or rate_bps is None:
+        raise PayrollError("Base amount and commission rate are required.")
     if base_pul <= 0 or rate_bps <= 0:
         return 0
     return (int(base_pul) * int(rate_bps) + 5000) // 10000

@@ -25,7 +25,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app import database
 from app.ai import conversation_service as conv
@@ -444,7 +444,7 @@ def approve_message(message_id: int, *, decided_by: str, note: str | None = None
         result = _to_dict(row)
     conv.log_activity("WHATSAPP_APPROVED", module="WhatsApp", status="APPROVED",
                       detail=f"message_id={message_id} by={actor}")
-    result["note"] = note
+    result["note"] = "Approved by " + actor + (f" ({note})" if note else "")
     return result
 
 
@@ -482,6 +482,18 @@ def cancel_message(message_id: int, *, decided_by: str) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- provider / send
+def _format_network_error(exc: BaseException) -> str:
+    """Return a short message for urllib/OS errors without leaking request bodies."""
+    if isinstance(exc, urllib.error.HTTPError):
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:200]
+        except Exception:  # noqa: BLE001 -- best-effort error body
+            detail = ""
+        return f"provider HTTP {exc.code} {detail or exc.reason}"
+    return str(exc)
+
+
 def provider_status(settings: mc.AISettings | None = None) -> dict[str, Any]:
     """Return whether an authorized WhatsApp Business provider is configured."""
     cfg = settings or mc.load_ai_settings()
@@ -542,8 +554,15 @@ def _post_to_provider(settings: mc.AISettings, token: str, phone: str, body: str
     )
     with urllib.request.urlopen(req, timeout=20) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
-    data = json.loads(raw or "{}")
+    try:
+        data = json.loads(raw or "{}")
+    except ValueError as exc:
+        raise ValueError("WhatsApp provider returned a non-JSON response.") from exc
+    if not isinstance(data, dict):
+        data = {}
     messages = data.get("messages") or []
+    if not isinstance(messages, list):
+        messages = []
     provider_message_id = messages[0].get("id") if messages and isinstance(messages[0], dict) else None
     return {"provider_message_id": provider_message_id, "raw_status": "accepted"}
 
@@ -598,11 +617,22 @@ def send_message(message_id: int, *, decided_by: str, settings: mc.AISettings | 
             "note": "Message remains an approved draft and was NOT sent.",
         }
 
+    # Atomically claim the row (APPROVED -> QUEUED) so two concurrent senders
+    # can never both post the same message to the provider.
+    with database.SessionLocal.begin() as db:
+        claimed = db.execute(
+            update(WhatsAppMessage)
+            .where(WhatsAppMessage.message_id == int(message_id), WhatsAppMessage.status == "APPROVED")
+            .values(status="QUEUED", updated_at=_now())
+        )
+        if claimed.rowcount != 1:
+            raise WhatsAppError("Message was already claimed by another sender.")
+
     token = mc.get_whatsapp_token(cfg) or ""
     try:
         delivered = _post_to_provider(cfg, token, phone, body)
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-        err = redact_secrets(str(exc), (token,))[:500]
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        err = redact_secrets(_format_network_error(exc), (token,))[:500]
         with database.SessionLocal.begin() as db:
             row = db.get(WhatsAppMessage, int(message_id))
             if row is not None:
@@ -613,6 +643,18 @@ def send_message(message_id: int, *, decided_by: str, settings: mc.AISettings | 
         conv.log_activity("WHATSAPP_SEND_FAILED", module="WhatsApp", status="FAILED",
                           detail=f"message_id={message_id} error={err}")
         return {"message_id": message_id, "sent": False, "status": "FAILED", "reason": f"Provider send failed: {err}"}
+    except Exception as exc:  # never leave a claimed row stuck in QUEUED
+        err = redact_secrets(str(exc), (token,))[:500]
+        with database.SessionLocal.begin() as db:
+            row = db.get(WhatsAppMessage, int(message_id))
+            if row is not None:
+                row.status = "FAILED"
+                row.error = f"Provider send failed: {err}"
+                row.provider_status_at = _now()
+                row.updated_at = _now()
+        conv.log_activity("WHATSAPP_SEND_FAILED", module="WhatsApp", status="FAILED",
+                          detail=f"message_id={message_id} error={err}")
+        raise WhatsAppError(f"Provider send failed: {err}") from exc
 
     with database.SessionLocal.begin() as db:
         row = db.get(WhatsAppMessage, int(message_id))

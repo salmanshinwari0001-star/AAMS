@@ -39,7 +39,7 @@ Backed by the `report_exports` table (`app/export_models.py`).
 * `get_export`, `list_exports`, `reject_export`.
 * `execute_export(export_id, actor)` — writes the file **only** under
   `DATA_DIR/exports` (CSV via `teacher_reports.export_csv`, PDF via
-  `export_pdf`), records `EXPORTED` + `file_path` + `row_count`, or `FAILED`.
+  `export_pdf`), records `EXPORTED` + `file_path`, or `FAILED` with a redacted error.
 
 AI path: tool `request_report_export` (permission `write`, category `EXPORT`)
 queues approval; the approved execution performs request + execute together.

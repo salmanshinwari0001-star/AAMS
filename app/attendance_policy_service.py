@@ -62,14 +62,57 @@ def minor_from_major(value: str | float | Decimal, label: str = "Amount") -> int
         dec = Decimal(str(value).strip())
     except (InvalidOperation, ValueError, TypeError) as exc:
         raise AttendancePolicyError(f"{label} must be a valid non-negative number.") from exc
-    if dec < 0:
+    if not dec.is_finite() or dec < 0:
         raise AttendancePolicyError(f"{label} cannot be negative.")
-    scaled = (dec * Decimal(100)).quantize(Decimal(1))
+    try:
+        scaled = (dec * Decimal(100)).quantize(Decimal(1))
+    except (InvalidOperation, OverflowError) as exc:
+        raise AttendancePolicyError(f"{label} is too large to store.") from exc
     return int(scaled)
 
 
 def major_text(minor: int | None) -> str:
     return f"{Decimal(int(minor or 0)) / Decimal(100):.2f}"
+
+
+MAX_SQLITE_INT = 9_223_372_036_854_775_807
+
+
+def _minor_amount(value, label: str) -> int:
+    """Validate an integer fine amount in minor units (puls) before storing it."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise AttendancePolicyError(f"{label} is required and must be a whole number of puls.")
+    if isinstance(value, bool):
+        raise AttendancePolicyError(f"{label} must be a whole number of puls.")
+    try:
+        if isinstance(value, int):
+            amount = value
+        elif isinstance(value, Decimal):
+            if not value.is_finite():
+                raise AttendancePolicyError(f"{label} must be a finite number.")
+            amount = int(value)
+        else:
+            text = str(value).strip()
+            try:
+                amount = int(text)
+            except ValueError:
+                dec = Decimal(text)
+                if not dec.is_finite():
+                    raise AttendancePolicyError(f"{label} must be a finite number.") from None
+                if dec != dec.to_integral_value():
+                    raise AttendancePolicyError(
+                        f"{label} must be a whole number of puls (minor units)."
+                    ) from None
+                amount = int(dec)
+    except AttendancePolicyError:
+        raise
+    except (InvalidOperation, ValueError, TypeError, OverflowError) as exc:
+        raise AttendancePolicyError(f"{label} must be a whole number of puls.") from exc
+    if amount < 0:
+        raise AttendancePolicyError("Fine amounts cannot be negative.")
+    if amount > MAX_SQLITE_INT:
+        raise AttendancePolicyError(f"{label} is too large to store.")
+    return amount
 
 
 def _check_no_overlap(
@@ -100,10 +143,8 @@ def create_policy(
     end = _parse_date(effective_to, "Effective to") if (effective_to or "").strip() else None
     if end is not None and end < start:
         raise AttendancePolicyError("Effective to date cannot precede effective from date.")
-    abs_fine = int(unapproved_absence_fine_minor)
-    late_fine = int(late_fine_minor)
-    if abs_fine < 0 or late_fine < 0:
-        raise AttendancePolicyError("Fine amounts cannot be negative.")
+    abs_fine = _minor_amount(unapproved_absence_fine_minor, "Unapproved absence fine")
+    late_fine = _minor_amount(late_fine_minor, "Late fine")
     currency = (currency_code or "AFN").strip().upper()
     if len(currency) != 3 or not currency.isalpha():
         raise AttendancePolicyError("Currency code must be a 3-letter ISO code (e.g. AFN).")
@@ -158,10 +199,14 @@ def update_policy(
             end = row.effective_to
         if end is not None and end < start:
             raise AttendancePolicyError("Effective to date cannot precede effective from date.")
-        abs_fine = row.unapproved_absence_fine_minor if unapproved_absence_fine_minor is None else int(unapproved_absence_fine_minor)
-        late_fine = row.late_fine_minor if late_fine_minor is None else int(late_fine_minor)
-        if abs_fine < 0 or late_fine < 0:
-            raise AttendancePolicyError("Fine amounts cannot be negative.")
+        abs_fine = (
+            row.unapproved_absence_fine_minor if unapproved_absence_fine_minor is None
+            else _minor_amount(unapproved_absence_fine_minor, "Unapproved absence fine")
+        )
+        late_fine = (
+            row.late_fine_minor if late_fine_minor is None
+            else _minor_amount(late_fine_minor, "Late fine")
+        )
         currency = row.currency_code if currency_code is None else (currency_code.strip().upper())
         if len(currency) != 3 or not currency.isalpha():
             raise AttendancePolicyError("Currency code must be a 3-letter ISO code (e.g. AFN).")

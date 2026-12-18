@@ -289,7 +289,12 @@ def check_model_availability(settings: AISettings | None = None, *, timeout: flo
             req = urllib.request.Request(url, method="GET")
             with urllib.request.urlopen(req, timeout=min(timeout, cfg.timeout_seconds)) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            models = [m.get("name", "") for m in data.get("models", []) if isinstance(m, dict) and m.get("name")]
+            if not isinstance(data, dict):
+                data = {}
+            raw_models = data.get("models", [])
+            if not isinstance(raw_models, list):
+                raw_models = []
+            models = [m.get("name", "") for m in raw_models if isinstance(m, dict) and m.get("name")]
             has_model = any(cfg.model_id == m or m.startswith(cfg.model_id + ":") for m in models)
             return {
                 "available": has_model,
@@ -334,7 +339,17 @@ def check_model_availability(settings: AISettings | None = None, *, timeout: flo
             req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"}, method="GET")
             with urllib.request.urlopen(req, timeout=min(timeout, cfg.timeout_seconds)) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            models = [m.get("id", "") for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
+            if not isinstance(data, dict):
+                return {
+                    "available": False,
+                    "provider": cfg.provider,
+                    "models": [],
+                    "message": "Remote endpoint returned an unexpected response (expected a JSON object).",
+                }
+            raw_models = data.get("data", [])
+            if not isinstance(raw_models, list):
+                raw_models = []
+            models = [m.get("id", "") for m in raw_models if isinstance(m, dict) and m.get("id")]
             return {
                 "available": True,
                 "provider": cfg.provider,

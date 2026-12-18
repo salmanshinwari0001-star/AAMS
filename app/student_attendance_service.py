@@ -678,9 +678,12 @@ def student_monthly_matrix(
     include_inactive: bool = False,
 ) -> dict:
     """Return a monthly calendar grid of student attendance codes (`P`/`A`/`L`/`AL`/`UA`)."""
-    if not (1 <= int(month) <= 12) or not (1900 <= int(year) <= 2200):
+    try:
+        yr, mo = int(str(year).strip()), int(str(month).strip())
+    except (TypeError, ValueError) as exc:
+        raise StudentAttendanceError("Choose a valid year and month.") from exc
+    if not (1 <= mo <= 12) or not (1900 <= yr <= 2200):
         raise StudentAttendanceError("Choose a valid year and month.")
-    yr, mo = int(year), int(month)
     last_day = calendar.monthrange(yr, mo)[1]
     start = f"{yr:04d}-{mo:02d}-01"
     end = f"{yr:04d}-{mo:02d}-{last_day:02d}"

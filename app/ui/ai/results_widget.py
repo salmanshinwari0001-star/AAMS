@@ -36,6 +36,8 @@ class ResultsWidget(QWidget):
         top = QHBoxLayout()
         self.student_label = QLabel()
         self.student_combo = QComboBox()
+        self._loading_students = False
+        self.student_combo.currentIndexChanged.connect(self._on_student_changed)
         self.refresh_btn = QPushButton()
         self.refresh_btn.clicked.connect(self.refresh)
         top.addWidget(self.student_label)
@@ -94,25 +96,37 @@ class ResultsWidget(QWidget):
 
     def _load_students(self) -> None:
         current = self.student_combo.currentData()
-        self.student_combo.clear()
+        self._loading_students = True
         try:
-            students = student_service.search_students("", include_inactive=False)[:200]
-        except Exception:  # noqa: BLE001 -- keep the widget usable if the DB is unavailable
-            students = []
-        for s in students:
-            name = f"{s.first_name} {s.last_name or ''}".strip()
-            self.student_combo.addItem(f"{s.student_code} — {name}", s.student_id)
-        if current is not None:
-            idx = self.student_combo.findData(current)
-            if idx >= 0:
-                self.student_combo.setCurrentIndex(idx)
+            self.student_combo.clear()
+            try:
+                students = student_service.search_students("", include_inactive=False)[:200]
+            except Exception:  # noqa: BLE001 -- keep the widget usable if the DB is unavailable
+                students = []
+            for s in students:
+                name = f"{s.first_name} {s.last_name or ''}".strip()
+                self.student_combo.addItem(f"{s.student_code} — {name}", s.student_id)
+            if current is not None:
+                idx = self.student_combo.findData(current)
+                if idx >= 0:
+                    self.student_combo.setCurrentIndex(idx)
+        finally:
+            self._loading_students = False
+
+    def _on_student_changed(self, _index: int) -> None:
+        if not self._loading_students:
+            self._refresh_results()
 
     def refresh(self) -> None:
         self._load_students()
+        self._refresh_results()
+
+    def _refresh_results(self) -> None:
         student_id = self.student_combo.currentData()
         self.table.setRowCount(0)
         self._results = []
         if student_id is None:
+            self.status_label.setText("")
             return
         try:
             data = results_service.published_results_for_student(int(student_id))
@@ -131,6 +145,8 @@ class ResultsWidget(QWidget):
                 self.table.setItem(idx, col, QTableWidgetItem(val))
         if not self._results:
             self.status_label.setText(i18n.t("No published results found."))
+        else:
+            self.status_label.setText("")
 
     def save_draft(self) -> None:
         try:

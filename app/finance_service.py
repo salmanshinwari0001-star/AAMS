@@ -42,6 +42,26 @@ PULS_PER_AFN = 100
 class FinanceError(ValueError):
     pass
 
+
+def _text(value) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _parse_iso_date(value, label: str) -> date:
+    try:
+        return date.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise FinanceError(f"{label} must use YYYY-MM-DD.") from exc
+
+
+def _parse_iso_datetime(value, label: str) -> datetime:
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise FinanceError(f"{label} must be a valid ISO date/time.") from exc
+
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -52,8 +72,11 @@ def _money(value, *, allow_zero: bool = False) -> int:
         raise FinanceError("Amount must be a valid decimal AFN amount.") from exc
     if not amount.is_finite() or amount < 0 or (amount == 0 and not allow_zero):
         raise FinanceError("Amount must be greater than zero." if not allow_zero else "Amount cannot be negative.")
-    scaled = amount * PULS_PER_AFN
-    integral = scaled.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    try:
+        scaled = amount * PULS_PER_AFN
+        integral = scaled.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, OverflowError) as exc:
+        raise FinanceError("Amount is too large to store.") from exc
     if scaled != integral:
         raise FinanceError("Amount may have at most two decimal places.")
     return int(integral)
@@ -69,8 +92,11 @@ def _signed_money(value) -> int:
         raise FinanceError("Amount must be a valid decimal AFN amount.") from exc
     if not amount.is_finite() or amount == 0:
         raise FinanceError("Amount must be a non-zero decimal AFN amount.")
-    scaled = amount * PULS_PER_AFN
-    integral = scaled.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    try:
+        scaled = amount * PULS_PER_AFN
+        integral = scaled.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, OverflowError) as exc:
+        raise FinanceError("Amount is too large to store.") from exc
     if scaled != integral:
         raise FinanceError("Amount may have at most two decimal places.")
     return int(integral)
@@ -82,10 +108,8 @@ def _audit(db, action: str, entity: str, record_id: int, actor: str | None, reas
     ))
 
 def create_financial_period(period_start: str, period_end: str) -> int:
-    try:
-        start, end = date.fromisoformat(period_start), date.fromisoformat(period_end)
-    except ValueError as exc:
-        raise FinanceError("Financial period dates must use YYYY-MM-DD.") from exc
+    period_start, period_end = str(period_start), str(period_end)
+    start, end = _parse_iso_date(period_start, "Financial period dates"), _parse_iso_date(period_end, "Financial period dates")
     if end < start:
         raise FinanceError("Financial period end cannot precede its start.")
     with SessionLocal.begin() as db:
@@ -108,7 +132,7 @@ def submit_period_for_review(period_id: int, actor: str | None = None) -> None:
 
 
 def create_expense_category(code: str, name: str) -> int:
-    code, name = (code or "").strip().upper(), (name or "").strip()
+    code, name = _text(code).upper(), _text(name)
     if not code or not name:
         raise FinanceError("Expense category code and name are required.")
     try:
@@ -121,15 +145,13 @@ def create_expense_category(code: str, name: str) -> int:
 
 
 def create_financial_account(name: str, account_type: str, opening_balance="0", opening_date: str | None = None) -> int:
-    name = (name or "").strip()
+    name = _text(name)
     if not name or account_type not in {"CASH", "BANK"}:
         raise FinanceError("Provide an account name and CASH or BANK type.")
     opening_minor = _money(opening_balance, allow_zero=True)
     opening_date = opening_date or date.today().isoformat()
-    try:
-        date.fromisoformat(opening_date)
-    except ValueError as exc:
-        raise FinanceError("Opening date must use YYYY-MM-DD.") from exc
+    opening_date = str(opening_date)
+    _parse_iso_date(opening_date, "Opening date")
     try:
         with SessionLocal.begin() as db:
             row = FinancialAccount(account_name=name, account_type=account_type, currency_code="AFN",

@@ -243,7 +243,7 @@ class AISettingsWidget(QWidget):
                 mc.save_api_key(cfg.provider, entered_key)
             entered_wa_token = self.whatsapp_token_in.text().strip()
             if entered_wa_token:
-                mc.save_whatsapp_token(cfg.whatsapp_provider, entered_wa_token)
+                mc.save_whatsapp_token(entered_wa_token)
             self.load_from_disk()
             self.status_label.setText(i18n.t("AI settings saved."))
             self.settings_saved.emit()

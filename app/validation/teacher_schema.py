@@ -85,8 +85,11 @@ class TeacherInput(BaseModel):
             raise ValueError("Commission percent must be a number between 0 and 100.") from exc
         if not amount.is_finite() or amount < 0 or amount > 100:
             raise ValueError("Commission percent must be between 0 and 100.")
-        scaled = amount * 100
-        integral = scaled.quantize(Decimal(1))
+        try:
+            scaled = amount * 100
+            integral = scaled.quantize(Decimal(1))
+        except (InvalidOperation, OverflowError) as exc:
+            raise ValueError("Commission percent is not valid.") from exc
         if scaled != integral:
             raise ValueError("Commission percent may have at most two decimal places.")
         return amount

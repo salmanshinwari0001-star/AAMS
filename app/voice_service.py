@@ -38,6 +38,21 @@ class VoiceError(ValueError):
 def _now():
     return datetime.now().astimezone().replace(tzinfo=None, microsecond=0)
 
+def _discard_own_temp(source: Path) -> None:
+    """Delete a rejected source only when it is our own temp file inside AUDIO_ROOT.
+
+    Imported user files live outside the managed folder and must never be
+    deleted just because validation failed.
+    """
+    try:
+        root = AUDIO_ROOT.resolve()
+        candidate = source.resolve()
+    except OSError:
+        return
+    if candidate.parent == root or root in candidate.parents:
+        source.unlink(missing_ok=True)
+
+
 def _store_audio(source: Path, language: str | None) -> int:
     if not source.is_file():
         raise VoiceError("Audio file does not exist.")
@@ -46,15 +61,15 @@ def _store_audio(source: Path, language: str | None) -> int:
     except OSError as exc:
         raise VoiceError("Could not read the selected audio file.") from exc
     if not size or size > MAX_AUDIO_BYTES:
-        source.unlink(missing_ok=True)
+        _discard_own_temp(source)
         raise VoiceError("Audio must be non-empty and no larger than 50 MB.")
     if language not in (None, "", *LANGUAGES):
-        source.unlink(missing_ok=True)
+        _discard_own_temp(source)
         raise VoiceError("Language must be Pashto (ps), Dari (fa), or English (en).")
     AUDIO_ROOT.mkdir(parents=True, exist_ok=True)
     destination = (AUDIO_ROOT / f"{uuid4().hex}{source.suffix.lower()}").resolve()
     if AUDIO_ROOT not in destination.parents:
-        source.unlink(missing_ok=True)
+        _discard_own_temp(source)
         raise VoiceError("Invalid managed audio destination.")
     try:
         shutil.copyfile(source, destination)

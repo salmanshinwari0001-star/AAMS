@@ -1,3 +1,4 @@
+# ruff: noqa: UP017 -- timezone.utc retained for Python 3.10 compatibility.
 """Published-results service for the AI assistant read/draft tools.
 
 Only PUBLISHED results are returned to the read-only tool. DRAFT entries are
@@ -7,7 +8,7 @@ draft write tool, which records the confirming administrator.
 """
 from __future__ import annotations
 
-from datetime import UTC
+from datetime import timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -23,7 +24,7 @@ class ResultsError(ValueError):
 
 def _now() -> str:
     from datetime import datetime
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def published_results_for_student(student_id: int, limit: int = 50) -> dict[str, Any]:
@@ -155,10 +156,16 @@ def create_result_draft(
     if day > date.today():
         raise ResultsError("Exam date cannot be in the future.")
     try:
-        total_minor = int((Decimal(str(total_marks)) * 100).to_integral_value())
-        obtained_minor = int((Decimal(str(marks_obtained)) * 100).to_integral_value())
+        total_dec = Decimal(str(total_marks))
+        obtained_dec = Decimal(str(marks_obtained))
+        if not total_dec.is_finite() or not obtained_dec.is_finite():
+            raise ResultsError("Marks must be finite numbers.")
+        total_minor = int((total_dec * 100).to_integral_value())
+        obtained_minor = int((obtained_dec * 100).to_integral_value())
     except (InvalidOperation, ValueError) as exc:
         raise ResultsError("Marks must be numeric.") from exc
+    except OverflowError as exc:
+        raise ResultsError("Marks are too large to store.") from exc
     if total_minor <= 0:
         raise ResultsError("Total marks must be greater than zero.")
     if obtained_minor < 0 or obtained_minor > total_minor:

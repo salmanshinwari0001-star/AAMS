@@ -95,7 +95,9 @@ def test_full_test_matrix_runs_on_windows_and_linux_with_headless_gui(workflow):
     assert tests_job["runs-on"] == "${{ matrix.os }}"
     oses = tests_job["strategy"]["matrix"]["os"]
     assert "windows-latest" in oses
-    assert "ubuntu-latest" in oses
+    assert any(os_name.startswith("ubuntu-") for os_name in oses)
+    # Python 3.11.9 Linux builds exist only up to Ubuntu 24.04.
+    assert "ubuntu-24.04" in oses
     assert any("python -m pytest" in str(s.get("run", ""))
                for s in tests_job["steps"])
     # Linux GUI libs installed on the Linux leg only.

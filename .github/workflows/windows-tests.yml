@@ -16,6 +16,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # Python 3.11.9 has official Linux builds up to Ubuntu 24.04 (not 26.04), so Linux jobs
+  # are pinned to ubuntu-24.04; Windows jobs use windows-latest (win32 x64 build exists).
   PYTHON_VERSION: "3.11.9"
   # Headless GUI: no display server on Linux or Windows runners.
   QT_QPA_PLATFORM: offscreen
@@ -24,7 +26,7 @@ env:
 jobs:
   dependency-consistency:
     name: Dependency pins, lock hashes and pip check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -126,7 +128,7 @@ jobs:
             files: tests/test_admin_authentication.py
           - area: audio-preservation
             files: tests/test_voice_audio_preservation.py tests/test_ai_voice.py
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:

@@ -1,58 +1,166 @@
-name: Tests (Linux) and Windows build check
+name: CI
 
 on:
-  push:
   pull_request:
+    branches: [main]
+  push:
+    branches: ["**"]
   workflow_dispatch:
 
+# Least privilege by default: jobs that need more request it explicitly.
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.11.9"
+  # Headless GUI: no display server on Linux or Windows runners.
+  QT_QPA_PLATFORM: offscreen
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
+  dependency-consistency:
+    name: Dependency pins, lock hashes and pip check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install locked dev/test dependencies (hash-verified)
+        run: |
+          python -m pip install --require-hashes -r requirements/dev.lock
+          python -m pip install --require-hashes -r requirements/ai.lock
+      - name: pip check (dependency consistency)
+        run: python -m pip check
+      - name: Verify every installed version matches the lock files
+        run: python tests/verify_lock_installation.py requirements/ai.lock requirements/dev.lock
+      - name: Lock file integrity tests
+        run: python -m pytest tests/test_dependency_lock.py -q --no-header
+
   tests:
+    name: Test suite (${{ matrix.os }})
+    needs: dependency-consistency
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.11.9"]
     runs-on: ${{ matrix.os }}
-    env:
-      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: ${{ env.PYTHON_VERSION }}
       - name: Install locked dependencies (hash-verified)
         run: |
-          python -m pip install --upgrade pip
           python -m pip install --require-hashes -r requirements/ai.lock
           python -m pip install --require-hashes -r requirements/dev.lock
-          python -m pip check
+      - name: pip check (dependency consistency)
+        run: python -m pip check
       - name: Install Linux Qt system libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0
-      - name: Lint
-        run: ruff check app tests
-      - name: Compile
-        run: python -m compileall app main.py build_windows.py windows_smoke_test.py requirements.py
-      - name: Tests
-        run: python -m pytest -q
+      - name: Lint (ruff)
+        run: python -m ruff check app tests requirements.py
+      - name: Compile (byte-code check)
+        run: python -m compileall -q app main.py build_windows.py windows_smoke_test.py requirements.py
+      - name: Run full test suite (headless GUI)
+        shell: bash
+        run: |
+          mkdir -p test-results
+          python -m pytest -q --no-header --junitxml="test-results/pytest-${{ matrix.os }}.xml"
+      - name: Write test summary
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          rows = []
+          for path in sorted(glob.glob("test-results/*.xml")):
+              root = ET.parse(path).getroot()
+              suites = [root] if root.tag == "testsuite" else list(root)
+              for s in suites:
+                  rows.append((os.path.basename(path), s.get("tests"), s.get("failures"),
+                               s.get("errors"), s.get("skipped"), s.get("time")))
+          lines = ["| file | tests | failures | errors | skipped | seconds |", "|---|---|---|---|---|---|"]
+          lines += ["| " + " | ".join(r) + " |" for r in rows]
+          out = "\n".join(lines) if rows else "No JUnit XML found."
+          print(out)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("### Test results\n\n" + out + "\n")
+          PY
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ matrix.os }}
+          path: test-results/
+          if-no-files-found: warn
 
-  windows-build:
-    runs-on: windows-latest
-    env:
-      QT_QPA_PLATFORM: offscreen
+  required-test-areas:
+    name: Required area - ${{ matrix.area }}
+    needs: dependency-consistency
+    strategy:
+      fail-fast: false
+      matrix:
+        area: [sqlite-integrity, financial-period, backup-restore, admin-authentication, audio-preservation]
+        include:
+          - area: sqlite-integrity
+            files: tests/test_db_invariants.py tests/test_database_workflows.py tests/test_financial_schema.py
+          - area: financial-period
+            files: tests/test_accounting_period_guards.py tests/test_monthly_closing.py tests/test_finance_service.py tests/test_payroll_service.py
+          - area: backup-restore
+            files: tests/test_backup.py tests/test_backup_restore_staging.py
+          - area: admin-authentication
+            files: tests/test_admin_authentication.py
+          - area: audio-preservation
+            files: tests/test_voice_audio_preservation.py tests/test_ai_voice.py
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11.9"
-      - name: Install runtime and build dependencies
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install locked dependencies (hash-verified)
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r requirements/ai.lock
+          python -m pip install --require-hashes -r requirements/dev.lock
+      - name: pip check (dependency consistency)
+        run: python -m pip check
+      - name: Install Linux Qt system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0
+      - name: Run required area tests (headless GUI)
+        shell: bash
+        run: python -m pytest -q --no-header ${{ matrix.files }}
+
+  windows-build:
+    name: Windows build and smoke test
+    needs: tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install runtime and build dependencies (hash-verified)
+        run: |
           python -m pip install --require-hashes -r requirements/build.lock
           python -m pip install --require-hashes -r requirements/ai.lock
           python -m pip check
@@ -70,8 +178,21 @@ jobs:
           name: AMS-windows-exe
           path: dist/AMS/
           if-no-files-found: error
+
+  publish-windows-package:
+    name: Publish Windows package to release
+    needs: windows-build
+    # Only main pushes publish; PR code never runs with write permissions.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: AMS-windows-exe
+          path: dist/AMS
       - name: Publish downloadable Windows package as GitHub Release asset
-        if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,7 +204,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $exists = $false }
           } catch { $exists = $false }
           if (-not $exists) {
-            gh release create windows-latest --title "AMS for Windows (latest build)" --notes "Portable Windows 10/11 build of Adeeb Management System (AMS). Extract the zip and run AMS.exe. Python is not required. Built automatically from branch ${{ github.ref_name }} at commit ${{ github.sha }}." --prerelease
+            gh release create windows-latest --title "AMS for Windows (latest build)" --notes "Portable Windows 10/11 build of Adeeb Management System (AMS). Extract the zip and run AMS.exe. Python is not required. Built from commit ${{ github.sha }}." --prerelease
             if ($LASTEXITCODE -ne 0) { throw "Could not create release" }
           }
           gh release upload windows-latest dist\AMS-windows-x64.zip --clobber

@@ -80,6 +80,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "Backup failed": {"ps": "بیک اپ ناکام شو", "fa": "پشتیبان‌گیری ناکام شد"},
     "Restore complete": {"ps": "بیرته راوستل بشپړ شو", "fa": "بازیابی کامل شد"},
     "Restore failed": {"ps": "بیرته راوستل ناکام شو", "fa": "بازیابی ناکام شد"},
+    "A previous restore was interrupted. Recover the previous data now?": {
+        "ps": "مخکینی بیرته راوستل پرې شوی و. اوس مخکیني معلومات بیرته راوړو؟",
+        "fa": "بازیابی قبلی قطع شده بود. اکنون داده‌های قبلی بازیابی شوند؟",
+    },
+    "Previous data was recovered. Restart AMS to continue.": {
+        "ps": "مخکیني معلومات بیرته راوړل شول. د دوام لپاره AMS بیا پیل کړه.",
+        "fa": "داده‌های قبلی بازیابی شد. برای ادامه AMS را دوباره راه‌اندازی کنید.",
+    },
+    "The interrupted restore could not be rolled back automatically.": {
+        "ps": "پرې شوی بیرته راوستل په اتومات ډول بیرته نه شو راوستل کېدای.",
+        "fa": "بازیابی قطع‌شده به‌طور خودکار برگشت داده نشد.",
+    },
     "Restart AMS to use the restored data.": {"ps": "د بیرته راوستل شویو معلوماتو لپاره AMS بیا پیل کړه.", "fa": "برای استفاده از داده‌های بازیابی‌شده AMS را دوباره راه‌اندازی کنید."},
     "This replaces the local database and photo/audio files. Continue?": {
         "ps": "دا محلي ډاټابېس او د عکس/غږ فایلونه بدلوي. دوام ورکړو؟",

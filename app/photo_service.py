@@ -6,6 +6,7 @@ from uuid import uuid4
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import select
 
+from app.backup_service import assert_operations_allowed
 from app.database import DATA_DIR, SessionLocal
 from app.models import Student, StudentPhoto
 
@@ -19,6 +20,7 @@ class PhotoError(ValueError):
     pass
 
 def set_current_photo(student_id: int, source_path: str | Path) -> str:
+    assert_operations_allowed()
     source = Path(source_path)
     if not source.is_file():
         raise PhotoError("Selected image file does not exist.")

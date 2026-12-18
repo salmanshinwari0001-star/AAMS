@@ -12,6 +12,7 @@ from uuid import uuid4
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
+from app.backup_service import assert_operations_allowed
 from app.database import DATA_DIR, SessionLocal
 from app.models import (
     AIExtraction,
@@ -88,6 +89,7 @@ def _store_audio(source: Path, language: str | None) -> int:
 
 def import_audio(source_path: str | Path, language: str | None = None) -> int:
     """Copy selected audio under the managed data folder and create a temporary session."""
+    assert_operations_allowed()
     source = Path(source_path)
     if source.suffix.lower() not in SUPPORTED_AUDIO:
         raise VoiceError("Choose WAV, MP3, M4A, OGG, FLAC or WebM audio.")
@@ -95,6 +97,7 @@ def import_audio(source_path: str | Path, language: str | None = None) -> int:
 
 def record_microphone(duration_seconds: int, language: str | None = None) -> int:
     """Record from the default microphone locally; optional voice dependencies required."""
+    assert_operations_allowed()
     if not 1 <= int(duration_seconds) <= 180:
         raise VoiceError("Recording duration must be between 1 and 180 seconds.")
     if language not in (None, "", *LANGUAGES):

@@ -31,7 +31,14 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import i18n
 from app import theme as app_theme
-from app.backup_service import BackupError, create_backup, restore_backup
+from app.backup_service import (
+    BackupError,
+    RestoreBusyError,
+    create_backup,
+    is_restore_in_progress,
+    recover_interrupted_restore,
+    restore_backup,
+)
 from app.database import initialize_database
 from app.photo_service import (
     PhotoError,
@@ -476,6 +483,21 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, i18n.t("Cannot deactivate"), str(exc))
 
     def backup_restore(self):
+        if is_restore_in_progress():
+            answer = QMessageBox.question(
+                self, i18n.t("Restore backup"),
+                i18n.t("A previous restore was interrupted. Recover the previous data now?"),
+            )
+            if answer != QMessageBox.Yes:
+                return
+            result = recover_interrupted_restore()
+            if result is None or result.get("state") != "ROLLED_BACK":
+                QMessageBox.warning(self, i18n.t("Restore failed"),
+                                    i18n.t("The interrupted restore could not be rolled back automatically."))
+                return
+            QMessageBox.information(self, i18n.t("Restore complete"),
+                                    i18n.t("Previous data was recovered. Restart AMS to continue."))
+            return
         create_label = i18n.t("Create backup")
         restore_label = i18n.t("Restore backup")
         action, ok = QInputDialog.getItem(
@@ -513,7 +535,7 @@ class MainWindow(QMainWindow):
                     self, i18n.t("Restore complete"),
                     i18n.t("Restart AMS to use the restored data."),
                 )
-            except (BackupError, OSError, sqlite3.Error) as exc:
+            except (BackupError, RestoreBusyError, OSError, sqlite3.Error) as exc:
                 QMessageBox.warning(self, i18n.t("Restore failed"), str(exc))
 
     def open_relations(self):
@@ -578,6 +600,7 @@ class MainWindow(QMainWindow):
 
 
 def run():
+    recover_interrupted_restore()
     initialize_database()
     app = QApplication(sys.argv)
     i18n.set_language(i18n.load_language())

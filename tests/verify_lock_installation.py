@@ -26,7 +26,16 @@ def parse_lock(path: Path) -> dict[str, str]:
             continue
         if "==" not in line:
             raise SystemExit(f"{path}: unpinned requirement {line!r}")
-        package, version = line.rstrip(" \\").split("==", 1)
+        requirement = line.rstrip(" \\")
+        marker = None
+        if ";" in requirement:
+            requirement, marker = (part.strip() for part in requirement.split(";", 1))
+        package, version = requirement.split("==", 1)
+        if marker:
+            from packaging.markers import Marker
+
+            if not Marker(marker).evaluate():
+                continue  # environment marker does not apply to this interpreter/OS
         pins[_normalise(package)] = version.strip()
     return pins
 

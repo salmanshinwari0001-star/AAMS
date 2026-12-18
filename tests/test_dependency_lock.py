@@ -42,9 +42,13 @@ def _lock_entries(path: Path) -> dict[str, dict]:
             entries[current]["hashes"].append(line.rstrip(" \\").split("=", 1)[1])
             continue
         assert "==" in line, f"{path.name}: unpinned entry {line!r}"
-        package, version = line.rstrip(" \\").split("==", 1)
+        requirement = line.rstrip(" \\")
+        marker = None
+        if ";" in requirement:
+            requirement, marker = (part.strip() for part in requirement.split(";", 1))
+        package, version = requirement.split("==", 1)
         current = package.strip().lower().replace("_", "-")
-        entries[current] = {"version": version.strip().rstrip(" \\"), "hashes": []}
+        entries[current] = {"version": version.strip(), "marker": marker, "hashes": []}
     return entries
 
 
@@ -157,6 +161,37 @@ def test_requirements_script_pins_are_identical_to_txt_files():
             pkg, ver = pin.split("==", 1)
             base = pkg.split("[")[0].lower().replace("_", "-")
             assert txt.get(base) == ver, f"{txt_name}: {base} mismatch ({txt.get(base)} != {ver})"
+
+
+def test_lock_files_cover_windows_only_conditional_dependencies():
+    """Windows evaluates sys_platform/platform_system markers Linux never sees.
+
+    Every lock must pin the Windows-only transitive dependencies behind a
+    ``sys_platform == "win32"`` marker so ``--require-hashes`` installs succeed
+    on both platforms from the same file.
+    """
+    expected = {
+        "dev.lock": {"colorama"},
+        "ai.lock": {"colorama"},
+        "voice.lock": {"colorama", "comtypes", "pypiwin32", "pywin32"},
+        "build.lock": {"pefile", "pywin32-ctypes"},
+        "all.lock": {"colorama", "pefile", "pywin32-ctypes"},
+    }
+    win_marker = 'sys_platform == "win32"'
+    for lock_name, packages in expected.items():
+        entries = _lock_entries(REQUIREMENTS_DIR / lock_name)
+        for package in packages:
+            assert package in entries, f"{lock_name} is missing Windows-only dependency {package}"
+            assert entries[package]["marker"] == win_marker, (
+                f"{lock_name}: {package} must carry the win32 environment marker"
+            )
+            assert entries[package]["hashes"], f"{lock_name}: {package} has no hashes"
+    # setuptools is required by pyinstaller on every platform (not Windows-only).
+    for lock_name in ("build.lock", "all.lock"):
+        assert _lock_entries(REQUIREMENTS_DIR / lock_name)["setuptools"]["marker"] is None
+    # Runtime-only lock has no platform-conditional entries.
+    runtime = _lock_entries(REQUIREMENTS_DIR / "runtime.lock")
+    assert all(entry["marker"] is None for entry in runtime.values())
 
 
 def test_python_version_guard_rejects_old_interpreters(monkeypatch):

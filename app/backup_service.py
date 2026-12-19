@@ -1,3 +1,4 @@
+# ruff: noqa: UP017 -- keep compatibility with the supported Python 3.10 runtime.
 """Verified, staged backups and rollback-capable restores for local AAMS data.
 
 The archive is a ZIP containing ``data/ams.db``, managed media/document roots,
@@ -190,7 +191,7 @@ def _validate_archive(archive_path: Path, temp_db_output: Path | None = None) ->
                 raise BackupError("Backup archive exceeds the safe size/member limit.")
             seen = set()
             for info in infos:
-                path = _safe_member(info.filename)
+                _safe_member(info.filename)
                 if info.filename in seen:
                     raise BackupError("Backup archive contains duplicate member paths.")
                 seen.add(info.filename)

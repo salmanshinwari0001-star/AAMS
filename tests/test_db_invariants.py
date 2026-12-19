@@ -4,8 +4,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app import fee_service as fees
 from app import administrator_service as admins
+from app import fee_service as fees
 from app.fee_models import (
     MonthlyFeeCharge,
     Payment,

@@ -95,8 +95,13 @@ def test_month_close_creates_hashed_snapshot_and_legacy_row():
 def test_close_snapshot_receivable_uses_net_due_less_collected_allocation():
     from datetime import date, datetime
     from decimal import Decimal
+
     from app import fee_service as fees
-    from app.fee_models import MonthlyFeeCharge, Payment, PaymentAllocation, StudentFeeAssignment
+    from app.fee_models import (
+        MonthlyFeeCharge,
+        Payment,
+        PaymentAllocation,
+    )
     from app.student_service import save_student
 
     setup_admin()
@@ -138,7 +143,6 @@ def test_close_snapshot_receivable_uses_net_due_less_collected_allocation():
 
 
 def test_close_snapshot_payable_includes_unpaid_approved_teacher_salary():
-    from datetime import date
     from app.academic_models import Teacher
     from app.finance_models import TeacherSalary
 

@@ -210,7 +210,7 @@ def record_payment(student_id, amount, allocations, payment_method="CASH", refer
             from app.finance_service import _check_open_period
             _check_open_period(db, paid_at.isoformat())
             db.add(CashMovement(account_id=account.account_id, occurred_at=paid_at.isoformat(), direction="IN",
-                amount_minor=int((amount * 100).quantize(Decimal("1"))), source_type="PAYMENT",
+                amount_minor=int((amount * 100).quantize(Decimal(1))), source_type="PAYMENT",
                 source_id=str(payment.id), status="CONFIRMED", reason=f"Fee receipt {receipt}"))
         db.add(AuditLog(student_id=student_id,action="FEE_PAYMENT",changed_fields=f"receipt={receipt}; amount={amount}; account_id={account_id or 'unreconciled'}",action_date=paid_at.isoformat(),actor=received_by))
         db.flush(); return payment.id,receipt
@@ -267,7 +267,10 @@ def void_payment(payment_id, actor="", reason=None, *, admin_username=None, admi
         raise FeeError("A documented reason is required to void a payment.")
     if not admin_username or not admin_password:
         raise FeeError("Administrator authentication is required to void a payment.")
-    from app.administrator_service import authenticate_administrator, AdministrationError
+    from app.administrator_service import (
+        AdministrationError,
+        authenticate_administrator,
+    )
     try:
         admin = authenticate_administrator(admin_username, admin_password, action="VOID_PAYMENT_AUTH_FAILED")
     except AdministrationError as exc:
@@ -286,7 +289,7 @@ def void_payment(payment_id, actor="", reason=None, *, admin_username=None, admi
         now = _now()
         if movements:
             original = movements[0]
-            if original.amount_minor != int((Decimal(payment.amount_received) * 100).quantize(Decimal("1"))):
+            if original.amount_minor != int((Decimal(payment.amount_received) * 100).quantize(Decimal(1))):
                 raise FeeError("Payment amount does not match its cash movement; reconcile before voiding.")
             exists = db.scalar(select(CashMovement.movement_id).where(
                 CashMovement.source_type == "PAYMENT_VOID", CashMovement.source_id == str(payment_id),

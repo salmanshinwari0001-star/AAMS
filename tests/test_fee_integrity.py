@@ -4,8 +4,8 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from app import fee_service as fees
 from app import administrator_service as admins
+from app import fee_service as fees
 from app.student_service import save_student
 
 

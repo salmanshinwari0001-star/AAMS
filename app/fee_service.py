@@ -180,7 +180,8 @@ def _charge_balance(db,charge_id):
     paid=db.scalar(select(func.coalesce(func.sum(PaymentAllocation.allocated_amount),0)).join(Payment,Payment.id==PaymentAllocation.payment_id).where(PaymentAllocation.monthly_fee_charge_id==charge_id,Payment.is_void.is_(False))) or 0
     return charge, max(Decimal(0),Decimal(charge.amount_due)-Decimal(adjusted)-Decimal(paid))
 
-def record_payment(student_id,amount,allocations,payment_method="CASH",reference_no=None,received_by=None,notes=None):
+def record_payment(student_id, amount, allocations, payment_method="CASH", reference_no=None,
+                   received_by=None, notes=None, account_id=None):
     amount=money(amount,allow_zero=False); method=payment_method.upper()
     if method not in {"CASH","BANK","MOBILE","OTHER"}: raise FeeError("Invalid payment method.")
     if not allocations: raise FeeError("Allocate payment to at least one charge.")
@@ -190,15 +191,28 @@ def record_payment(student_id,amount,allocations,payment_method="CASH",reference
     with SessionLocal.begin() as db:
         student=db.get(Student,student_id)
         if not student: raise FeeError("Student not found.")
+        account = None
+        if account_id is not None:
+            from app.finance_models import CashMovement, FinancialAccount
+            account = db.get(FinancialAccount, int(account_id))
+            if not account or not account.is_active or account.currency_code != "AFN":
+                raise FeeError("Choose an active AFN cash/bank account for this receipt.")
         for charge_id,alloc in normalized.items():
             charge,balance=_charge_balance(db,charge_id)
             assignment=db.get(StudentFeeAssignment,charge.student_fee_assignment_id)
             if assignment.student_id!=student_id: raise FeeError("A charge belongs to a different student.")
             if alloc>balance: raise FeeError(f"Allocation exceeds charge {charge_id} balance ({balance}).")
-        payment=Payment(receipt_no=receipt,student_id=student_id,paid_at=_now(),amount_received=amount,payment_method=method,reference_no=reference_no,received_by=received_by,notes=notes,is_void=False)
+        paid_at = _now()
+        payment=Payment(receipt_no=receipt,student_id=student_id,paid_at=paid_at,amount_received=amount,payment_method=method,reference_no=reference_no,received_by=received_by,notes=notes,is_void=False)
         db.add(payment); db.flush()
-        for charge_id,alloc in normalized.items(): db.add(PaymentAllocation(payment_id=payment.id,monthly_fee_charge_id=charge_id,allocated_amount=alloc,created_at=_now()))
-        db.add(AuditLog(student_id=student_id,action="FEE_PAYMENT",changed_fields=f"receipt={receipt}; amount={amount}",action_date=_now().isoformat()))
+        for charge_id,alloc in normalized.items(): db.add(PaymentAllocation(payment_id=payment.id,monthly_fee_charge_id=charge_id,allocated_amount=alloc,created_at=paid_at))
+        if account is not None:
+            from app.finance_service import _check_open_period
+            _check_open_period(db, paid_at.isoformat())
+            db.add(CashMovement(account_id=account.account_id, occurred_at=paid_at.isoformat(), direction="IN",
+                amount_minor=int((amount * 100).quantize(Decimal("1"))), source_type="PAYMENT",
+                source_id=str(payment.id), status="CONFIRMED", reason=f"Fee receipt {receipt}"))
+        db.add(AuditLog(student_id=student_id,action="FEE_PAYMENT",changed_fields=f"receipt={receipt}; amount={amount}; account_id={account_id or 'unreconciled'}",action_date=paid_at.isoformat(),actor=received_by))
         db.flush(); return payment.id,receipt
 
 def add_adjustment(assignment_id,amount,reason,adjustment_type="DISCOUNT",charge_id=None,approved_by=None):
@@ -237,13 +251,61 @@ def student_balance_summary(student_id,year_id=None,month=None):
         net=max(Decimal(0),total-discount)
         return {"charges":total,"discounts":discount,"net_due":net,"paid":paid,"balance":net-paid}
 
-def void_payment(payment_id,actor=""):
+def void_payment(payment_id, actor="", reason=None, *, admin_username=None, admin_password=None):
+    """Void a receipt and post an opposite cash/bank movement atomically.
+
+    The original payment/allocation/movement rows remain available for audit.
+    When a payment has an explicit PAYMENT cash movement, a new PAYMENT_VOID
+    movement reverses its account and amount at the void timestamp. Legacy
+    receipts without a movement remain voidable but are audited as unreconciled.
+    The operation is idempotent for an already-void receipt.
+    """
+    from app.finance_models import CashMovement
+
+    reason = (reason or "").strip()
+    if not reason:
+        raise FeeError("A documented reason is required to void a payment.")
+    if not admin_username or not admin_password:
+        raise FeeError("Administrator authentication is required to void a payment.")
+    from app.administrator_service import authenticate_administrator, AdministrationError
+    try:
+        admin = authenticate_administrator(admin_username, admin_password, action="VOID_PAYMENT_AUTH_FAILED")
+    except AdministrationError as exc:
+        raise FeeError("Administrator authentication failed.") from exc
+    actor = admin.username
     with SessionLocal.begin() as db:
         payment=db.get(Payment,payment_id)
         if not payment: raise FeeError("Payment not found.")
-        if payment.is_void: return
+        if payment.is_void:
+            return
+        movements = db.scalars(select(CashMovement).where(
+            CashMovement.source_type == "PAYMENT", CashMovement.source_id == str(payment_id),
+            CashMovement.status == "CONFIRMED")).all()
+        if len(movements) > 1:
+            raise FeeError("Payment has multiple confirmed cash movements; reconcile before voiding.")
+        now = _now()
+        if movements:
+            original = movements[0]
+            if original.amount_minor != int((Decimal(payment.amount_received) * 100).quantize(Decimal("1"))):
+                raise FeeError("Payment amount does not match its cash movement; reconcile before voiding.")
+            exists = db.scalar(select(CashMovement.movement_id).where(
+                CashMovement.source_type == "PAYMENT_VOID", CashMovement.source_id == str(payment_id),
+                CashMovement.account_id == original.account_id))
+            if exists:
+                raise FeeError("A payment reversal movement already exists while the receipt is still active.")
+            db.add(CashMovement(
+                account_id=original.account_id, occurred_at=now.isoformat(),
+                direction="OUT" if original.direction == "IN" else "IN",
+                amount_minor=original.amount_minor, source_type="PAYMENT_VOID",
+                source_id=str(payment_id), status="CONFIRMED", reason=reason,
+            ))
+            db.flush()
         payment.is_void=True
-        db.add(AuditLog(student_id=payment.student_id,action="FEE_VOID",changed_fields=f"receipt={payment.receipt_no}; actor={actor}",action_date=_now().isoformat()))
+        db.add(AuditLog(student_id=payment.student_id, action="FEE_VOID",
+            changed_fields=f"receipt={payment.receipt_no}; actor={actor}; reason={reason}; "
+                           f"movement_reversed={bool(movements)}",
+            action_date=now.isoformat(), actor=(actor or None)))
+        db.flush()
 
 def student_unapplied_credit(student_id):
     """Return receipt value not yet allocated; it is a credit, not a settled fee."""

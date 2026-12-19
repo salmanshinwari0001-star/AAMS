@@ -4,6 +4,7 @@ from decimal import Decimal
 import pytest
 
 from app import fee_service as fees
+from app import administrator_service as admins
 from app.student_service import save_student
 
 
@@ -26,7 +27,9 @@ def test_generate_is_idempotent_and_partial_payment():
     assert fees.charge_status(charge.id)["status"]=="Partial"
     assert fees.student_balance_summary(sid,year,charge.billing_month)["balance"]==Decimal("500.00")
     assert fees.monthly_ledger(year,charge.billing_month)["rows"][0]["status"]=="Partial"
-    fees.void_payment(payment_id,"tester")
+    admins.create_administrator("director", "Correct-Horse-1")
+    fees.void_payment(payment_id, actor="director", reason="duplicate entry",
+                      admin_username="director", admin_password="Correct-Horse-1")
     assert fees.charge_status(charge.id)["balance"]==Decimal("1000.00")
     with pytest.raises(fees.FeeError): fees.record_payment(sid,1100,{charge.id:1100})
 

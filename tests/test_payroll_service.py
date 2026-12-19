@@ -155,6 +155,35 @@ def test_fee_received_commission_uses_offering_override_and_teacher_default():
     assert len(detail["lines"]) == 1 and detail["salary"].gross_commission_minor == 30000
 
 
+def test_two_teachers_on_same_offering_use_their_own_assignment_rates():
+    setup = Setup(commission="25", override="30")
+    second_teacher, _ = ts.create_teacher({
+        "first_name": "Second", "last_name": "Teacher", "joining_date": "2026-01-01",
+        "commission_percent": "5",
+    })
+    ts.assign_teacher(setup.offering, second_teacher, "2026-01-01", commission_percent="10")
+    charges = setup.fee_charge()
+    period_id = _period("2026-01-01", "2026-01-31")
+    _pay(setup, {next(iter(charges)): "1000.00"}, "1000.00", datetime(2026, 1, 15, 10, 0))
+
+    first = payroll.preview_salary(setup.teacher_id, period_id)
+    second = payroll.preview_salary(second_teacher, period_id)
+    assert first["gross_commission_minor"] == 30000
+    assert first["lines"][0]["rate_bps"] == 3000
+    assert second["gross_commission_minor"] == 10000
+    assert second["lines"][0]["rate_bps"] == 1000
+    assert first["lines"][0]["payment_allocation_id"] == second["lines"][0]["payment_allocation_id"]
+
+
+def test_unpaid_fees_do_not_generate_salary_lines():
+    setup = Setup(commission="25", override="30")
+    period_id = _period("2026-01-01", "2026-01-31")
+    setup.fee_charge()
+    preview = payroll.preview_salary(setup.teacher_id, period_id)
+    assert preview["gross_commission_minor"] == 0
+    assert preview["lines"] == []
+
+
 def test_teacher_default_rate_used_when_offering_has_no_override():
     setup = Setup(commission="25", override=None)
     charges = setup.fee_charge()
@@ -386,6 +415,74 @@ def test_adjustment_cannot_reduce_net_below_amount_already_paid():
     detail = payroll.salary_detail(salary_id)
     assert detail["salary"].net_salary_minor == 10000
     assert detail["salary"].status == "PAID"
+
+
+def test_void_payment_posts_idempotent_cash_reversal_and_keeps_history():
+    _admin()
+    setup = Setup()
+    account = _account("5000")
+    charges = setup.fee_charge()
+    payment_id, _ = _pay(setup, {next(iter(charges)): "100.00"}, "100.00",
+                         datetime(2026, 1, 15, 10, 0))
+    movement_id = fin.record_fee_payment_movement(payment_id, account, "tester")
+    from app.fee_models import Payment
+    from app.finance_models import CashMovement
+
+    fees.void_payment(payment_id, actor="director", reason="duplicate receipt",
+                      admin_username="director", admin_password=PASSWORD)
+    with fin.SessionLocal() as db:
+        payment = db.get(Payment, payment_id)
+        movement = db.get(CashMovement, movement_id)
+        reversal = db.scalar(select(CashMovement).where(
+            CashMovement.source_type == "PAYMENT_VOID", CashMovement.source_id == str(payment_id)))
+        assert payment.is_void is True
+        assert movement.direction == "IN" and movement.status == "CONFIRMED"
+        assert reversal.direction == "OUT" and reversal.amount_minor == 10000
+        assert reversal.account_id == account and reversal.reason == "duplicate receipt"
+    # Repeated request is a no-op and does not add a second reversal.
+    fees.void_payment(payment_id, actor="director", reason="duplicate request",
+                      admin_username="director", admin_password=PASSWORD)
+    with fin.SessionLocal() as db:
+        assert len(db.scalars(select(CashMovement).where(
+            CashMovement.source_type == "PAYMENT_VOID", CashMovement.source_id == str(payment_id))).all()) == 1
+    summary = fin.financial_summary("2026-01-01", TODAY.isoformat())
+    assert summary["cash_bank_balance_minor"] == 500000  # original cash plus equal/opposite void leg
+
+
+def test_void_payment_rejects_mismatched_movement_without_mutating_payment():
+    _admin()
+    setup = Setup()
+    account = _account("5000")
+    charges = setup.fee_charge()
+    payment_id, _ = _pay(setup, {next(iter(charges)): "100.00"}, "100.00",
+                         datetime(2026, 1, 15, 10, 0))
+    movement_id = fin.record_fee_payment_movement(payment_id, account, "tester")
+    from app.fee_models import Payment
+    from app.finance_models import CashMovement
+    with fin.SessionLocal.begin() as db:
+        db.get(CashMovement, movement_id).amount_minor = 999
+    with pytest.raises(fees.FeeError):
+        fees.void_payment(payment_id, actor="director", reason="bad movement",
+                          admin_username="director", admin_password=PASSWORD)
+    with fin.SessionLocal() as db:
+        assert not db.get(Payment, payment_id).is_void
+        assert db.scalar(select(CashMovement).where(
+            CashMovement.source_type == "PAYMENT_VOID", CashMovement.source_id == str(payment_id))) is None
+
+
+def test_payment_void_requires_authenticated_administrator():
+    _admin()
+    setup = Setup()
+    charges = setup.fee_charge()
+    payment_id, _ = _pay(setup, {next(iter(charges)): "100.00"}, "100.00",
+                         datetime(2026, 1, 15, 10, 0))
+    with pytest.raises(fees.FeeError, match="authentication failed"):
+        fees.void_payment(payment_id, reason="test", admin_username="director", admin_password="wrong")
+    with pytest.raises(fees.FeeError, match="authentication is required"):
+        fees.void_payment(payment_id, reason="test")
+    from app.fee_models import Payment
+    with fin.SessionLocal() as db:
+        assert db.get(Payment, payment_id).is_void is False
 
 
 def test_uncosted_void_and_guard_triggers_at_database_layer():

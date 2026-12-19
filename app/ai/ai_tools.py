@@ -206,6 +206,7 @@ class ProposeFeePaymentArgs(BaseModel):
     student_id: int = Field(ge=1)
     amount: str = Field(min_length=1, max_length=30, description="Amount in AFN")
     allocations: dict[str, str] = Field(description="Map of charge_id string to AFN amount string")
+    account_id: int = Field(ge=1, description="Active AFN financial account receiving the funds")
     payment_method: Literal["CASH", "BANK", "MOBILE", "OTHER"] = "CASH"
     notes: str | None = Field(default=None, max_length=300)
 
@@ -647,6 +648,7 @@ def _exec_record_fee_payment(args: ProposeFeePaymentArgs, actor: str) -> dict[st
     payment_id, receipt_no = fee_service.record_payment(
         args.student_id, args.amount, alloc,
         payment_method=args.payment_method, received_by=actor, notes=args.notes,
+        account_id=args.account_id,
     )
     return {"payment_id": payment_id, "receipt_no": receipt_no, "amount": args.amount}
 

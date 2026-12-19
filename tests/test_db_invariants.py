@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from app import fee_service as fees
+from app import administrator_service as admins
 from app.fee_models import (
     MonthlyFeeCharge,
     Payment,
@@ -31,7 +32,9 @@ def test_database_prevents_silent_financial_deletion():
     payment_id,_=fees.record_payment(sid,25,{charge.id:25})
     with pytest.raises(IntegrityError), fees.SessionLocal.begin() as db:
         db.delete(db.get(Payment,payment_id))
-    fees.void_payment(payment_id,"security test")
+    admins.create_administrator("director", "Correct-Horse-1")
+    fees.void_payment(payment_id, actor="director", reason="security test",
+                      admin_username="director", admin_password="Correct-Horse-1")
     with fees.SessionLocal() as db: assert db.get(Payment,payment_id).is_void is True
 
 def test_database_rejects_payment_overallocation():

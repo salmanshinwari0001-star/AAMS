@@ -92,6 +92,75 @@ def test_month_close_creates_hashed_snapshot_and_legacy_row():
     assert "CLOSE_FINANCIAL_PERIOD" in actions
 
 
+def test_close_snapshot_receivable_uses_net_due_less_collected_allocation():
+    from datetime import date, datetime
+    from decimal import Decimal
+    from app import fee_service as fees
+    from app.fee_models import MonthlyFeeCharge, Payment, PaymentAllocation, StudentFeeAssignment
+    from app.student_service import save_student
+
+    setup_admin()
+    account = setup_account()
+    period = setup_period()
+    student_id, _ = save_student({"first_name": "Receivable", "father_name": "Student", "admission_date": "2026-01-01"})
+    year = fees.create_academic_year("AY-REC", date(2026, 1, 1), date(2026, 12, 31))
+    plan = fees.create_fee_plan(year, "Receivable plan")
+    fees.add_fee_component(plan, "Tuition", "100.00")
+    assignment_id = fees.assign_plan(student_id, plan, 1, 1)
+    fees.generate_monthly_charges(assignment_id, 2026)
+    with fees.SessionLocal.begin() as db:
+        charge = db.scalar(select(MonthlyFeeCharge).where(
+            MonthlyFeeCharge.student_fee_assignment_id == assignment_id,
+            MonthlyFeeCharge.billing_month == 1))
+        # One actual receipt of 50 AFN, only 40 allocated; 10 AFN waived.
+        payment = Payment(receipt_no="REC-PARTIAL", student_id=student_id,
+                          paid_at=datetime(2026, 1, 15, 10), amount_received=Decimal("50.00"),
+                          payment_method="CASH", is_void=False)
+        db.add(payment); db.flush()
+        db.add(PaymentAllocation(payment_id=payment.id, monthly_fee_charge_id=charge.id,
+                                 allocated_amount=Decimal("40.00"), created_at=datetime(2026, 1, 15, 10)))
+        payment_id = payment.id
+        charge_id = charge.id
+    from app.fee_models import FeeAdjustment
+    with fees.SessionLocal.begin() as db:
+        db.add(FeeAdjustment(student_fee_assignment_id=assignment_id, monthly_fee_charge_id=charge_id,
+            adjustment_type="DISCOUNT", amount=Decimal("10.00"), reason="approved student discount",
+            approved_by="director", created_at=datetime(2026, 1, 15, 10)))
+    fin.record_fee_payment_movement(payment_id, account, "director")
+    # Cashflow snapshot includes the real 50 AFN receipt, while receivable uses
+    # the 40 AFN actually applied to the 100 AFN charge after 10 AFN discount.
+    fin.submit_period_for_review(period, "director")
+    snapshot_id = fin.close_financial_period(period, 1, "director")
+    with fin.SessionLocal() as db:
+        snapshot = db.get(FinancialCloseSnapshot, snapshot_id)
+        assert snapshot.fee_income_minor == 5000
+        assert snapshot.receivable_minor == 5000
+
+
+def test_close_snapshot_payable_includes_unpaid_approved_teacher_salary():
+    from datetime import date
+    from app.academic_models import Teacher
+    from app.finance_models import TeacherSalary
+
+    setup_admin()
+    period = setup_period()
+    with fin.SessionLocal.begin() as db:
+        teacher = Teacher(teacher_code="PAY-CLOSE-1", first_name="Payable", joining_date="2026-01-01",
+                          status="Active", created_at="2026-01-01T00:00:00", updated_at="2026-01-01T00:00:00")
+        db.add(teacher); db.flush()
+        salary = TeacherSalary(teacher_id=teacher.teacher_id, period_id=period,
+            commission_basis_points=1000, gross_commission_minor=9000, fine_minor=0,
+            adjustment_minor=0, net_salary_minor=9000, status="APPROVED",
+            calculated_at="2026-01-20T10:00:00")
+        db.add(salary)
+    fin.submit_period_for_review(period, "director")
+    snapshot_id = fin.close_financial_period(period, 1, "director")
+    with fin.SessionLocal() as db:
+        snapshot = db.get(FinancialCloseSnapshot, snapshot_id)
+        assert snapshot.salary_minor == 9000
+        assert snapshot.payable_minor == 9000
+
+
 def test_close_requires_review_status_and_valid_administrator():
     setup_admin()
     account = setup_account()

@@ -488,19 +488,36 @@ def _compute_close_values(db, period: FinancialPeriod) -> dict[str, int]:
             PaymentAllocation.monthly_fee_charge_id == charge.id, Payment.is_void.is_(False),
             Payment.paid_at <= period.period_end + "T23:59:59.999999")).all()
         amount_paid = sum((_money(item.allocated_amount) for item in paid_allocations), 0)
+        # Paid refunds are tied back to the original charge allocation. They
+        # reduce collected settlement and therefore restore the unpaid balance
+        # as of the close date; pending/rejected/void refunds do not.
+        refunded = db.scalar(select(func.coalesce(func.sum(RefundAllocation.amount_minor), 0))
+            .join(Refund, Refund.refund_id == RefundAllocation.refund_id)
+            .join(PaymentAllocation, PaymentAllocation.id == RefundAllocation.payment_allocation_id)
+            .where(PaymentAllocation.monthly_fee_charge_id == charge.id, Refund.status == "PAID",
+                   Refund.paid_at <= period.period_end + "T23:59:59.999999")) or 0
         due_minor = _money(charge.amount_due, allow_zero=True)
         discount_minor = _money(discounts, allow_zero=True)
-        receivable += max(0, due_minor - discount_minor - amount_paid)
+        receivable += max(0, due_minor - discount_minor - amount_paid + int(refunded))
     unpaid_expenses = 0
     approved_expenses = db.scalars(select(Expense).where(Expense.status == "APPROVED", Expense.incurred_on <= period.period_end)).all()
     for expense in approved_expenses:
         paid_amount = _expense_paid_total(db, expense.expense_id, up_to=period.period_end + "T23:59:59.999999")
         unpaid_expenses += max(0, expense.amount_minor - paid_amount)
+    # Payables are closing balances, not merely current-period expenses: carry
+    # forward every approved salary liability from periods ending on/before this
+    # close date, then subtract confirmed salary payments actually made by then.
+    salary_cutoff = period.period_end + "T23:59:59.999999"
+    eligible_salary_ids = select(TeacherSalary.salary_id).join(
+        FinancialPeriod, FinancialPeriod.period_id == TeacherSalary.period_id).where(
+            FinancialPeriod.period_end <= period.period_end,
+            TeacherSalary.calculated_at <= salary_cutoff,
+            TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")))
     unpaid_salaries = db.scalar(select(func.coalesce(func.sum(TeacherSalary.net_salary_minor), 0)).where(
-        TeacherSalary.period_id == period.period_id, TeacherSalary.status.in_(("APPROVED", "PARTIALLY_PAID", "PAID")))) or 0
-    paid_salaries = db.scalar(select(func.coalesce(func.sum(SalaryPayment.amount_minor), 0)).join(TeacherSalary).where(
-        TeacherSalary.period_id == period.period_id, SalaryPayment.status == "CONFIRMED",
-        SalaryPayment.paid_at <= period.period_end + "T23:59:59.999999")) or 0
+        TeacherSalary.salary_id.in_(eligible_salary_ids))) or 0
+    paid_salaries = db.scalar(select(func.coalesce(func.sum(SalaryPayment.amount_minor), 0)).where(
+        SalaryPayment.salary_id.in_(eligible_salary_ids), SalaryPayment.status == "CONFIRMED",
+        SalaryPayment.paid_at <= salary_cutoff)) or 0
     payable = unpaid_expenses + max(0, int(unpaid_salaries) - int(paid_salaries))
     corrections = _correction_totals(db, period.period_start, period.period_end)
     fees += corrections["FEE_INCOME"]

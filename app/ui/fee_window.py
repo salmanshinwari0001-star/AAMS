@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import fee_service as fee
+from app import finance_service as finance
 from app import i18n
 from app.database import SessionLocal
 from app.fee_models import (
@@ -317,10 +318,22 @@ class FeeWindow(QMainWindow):
         if not ok:
             return
         method_code = list(METHOD_KEYS)[methods.index(method)]
+        accounts = finance.list_accounts()
+        if not accounts:
+            QMessageBox.warning(self, i18n.t("Receive payment"),
+                                i18n.t("Create an active cash or bank account before recording a payment."))
+            return
+        account_labels = [account.account_name for account in accounts]
+        account_label, ok = QInputDialog.getItem(
+            self, i18n.t("Payment account"), i18n.t("Account"), account_labels, 0, False
+        )
+        if not ok:
+            return
+        account_id = accounts[account_labels.index(account_label)].account_id
 
         def action():
             _payment_id, receipt = fee.record_payment(
-                row["student_id"], amount, {charge_id: amount}, method_code
+                row["student_id"], amount, {charge_id: amount}, method_code, account_id=account_id
             )
             QMessageBox.information(self, i18n.t("Receipt"), receipt)
 

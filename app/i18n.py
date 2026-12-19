@@ -596,6 +596,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "CONFIRMED": {"ps": "تایید شوی", "fa": "تأیید شده"},
     # ---------------------------------------------------------------- student attendance & financial transactions
     "Account": {"ps": "حساب", "fa": "حساب"},
+    "Payment account": {"ps": "د تادیې حساب", "fa": "حساب پرداخت"},
+    "Create an active cash or bank account before recording a payment.": {"ps": "د تادیې له ثبت مخکې فعال نغدي یا بانکي حساب جوړ کړئ.", "fa": "پیش از ثبت پرداخت، یک حساب فعال نقدی یا بانکی ایجاد کنید."},
     "Account name": {"ps": "د حساب نوم", "fa": "نام حساب"},
     "Account type": {"ps": "د حساب ډول", "fa": "نوع حساب"},
     "Accounts & transfers": {"ps": "حسابونه او لېږدونې", "fa": "حساب‌ها و انتقالات"},

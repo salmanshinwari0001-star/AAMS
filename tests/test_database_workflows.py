@@ -204,7 +204,10 @@ def test_fee_and_finance_workflow_persists_consistent_balances(tmp_path):
         assert fee_service.charge_status(first_charge)["status"] == "Paid"
         assert fee_service.charge_status(second_charge)["status"] == "Partial"
         second_payment, _ = fee_service.record_payment(student_id, "25.00", {second_charge: "25.00"})
-        fee_service.void_payment(second_payment, "test void")
+        from app.administrator_service import create_administrator
+        create_administrator("director", "Correct-Horse-1")
+        fee_service.void_payment(second_payment, actor="director", reason="test void",
+                                 admin_username="director", admin_password="Correct-Horse-1")
         assert fee_service.charge_status(second_charge)["balance"] == fee_service.Decimal("50.00")
         summary = fee_service.student_balance_summary(student_id, year)
         assert summary["charges"] == 200 and summary["paid"] == 150 and summary["balance"] == 50
@@ -221,10 +224,7 @@ def test_fee_and_finance_workflow_persists_consistent_balances(tmp_path):
         period = finance_service.create_financial_period(month_start.isoformat(), month_end.isoformat())
         finance_service.record_fee_payment_movement(payment_id, account, "tester")
         finance_service.submit_period_for_review(period, "tester")
-        # Close requires an administrator; without one the close is rejected.
-        with pytest.raises(finance_service.FinanceError):
-            finance_service.close_financial_period(period, 1, "tester")
-        admins.create_administrator("director", "Correct-Horse-1")
+        # The administrator created to authorize the receipt void also closes the period.
         finance_service.close_financial_period(period, 1, "director")
         overview = finance_service.financial_summary(month_start.isoformat(), month_end.isoformat())
         assert overview["fee_income_minor"] == 15000

@@ -1,0 +1,739 @@
+%% AAMS Complete Logical ERD — actual schema (57 tables, schema v10)
+%% Source of truth: app/models.py, app/academic_models.py, app/fee_models.py, app/finance_models.py
+%% Render: https://mermaid.live  (paste this file) or: mmdc -i 02_COMPLETE_ERD.mmd -o erd.png
+%% Conventions: PK = primary key, FK = foreign key, UK = unique/alternate key
+%% Money: fee_* = Numeric(12,2) AFN (legacy); *_minor = INTEGER pul (1 AFN = 100 pul)
+%% Commission: *_basis_points 0..10000 (100% = 10000)
+erDiagram
+    %% ---------- Students & Guardians ----------
+    students {
+        int student_id PK
+        string student_code UK
+        string first_name
+        string last_name "NULL"
+        string father_name
+        string grandfather_name "NULL"
+        string date_of_birth "NULL"
+        string gender "NULL"
+        string phone "NULL"
+        string email "NULL"
+        string province "NULL"
+        string district "NULL"
+        text address "NULL"
+        string admission_date
+        string status "Active|Inactive"
+        text notes "NULL"
+        string created_at
+        string updated_at
+    }
+    guardians {
+        int guardian_id PK
+        string full_name
+        string phone_primary
+        string phone_secondary "NULL"
+        string email "NULL"
+        string occupation "NULL"
+        text address "NULL"
+        string created_at
+    }
+    student_guardians {
+        int student_id PK_FK
+        int guardian_id PK_FK
+        string relationship "NULL"
+        int is_primary "0|1"
+        string created_at
+    }
+    student_photos {
+        int photo_id PK
+        int student_id FK
+        text photo_path
+        string photo_type "NULL"
+        int is_current "0|1"
+        string uploaded_at
+    }
+    student_audit_logs {
+        int log_id PK
+        int student_id "NULL FK"
+        string action
+        text changed_fields "NULL"
+        string action_date
+        string actor "NULL"
+    }
+    voice_sessions {
+        int session_id PK
+        int student_id "NULL FK"
+        text audio_path "NULL"
+        string language "NULL"
+        text transcript "NULL"
+        string session_status "NULL"
+        string created_at
+    }
+    ai_extractions {
+        int extraction_id PK
+        int session_id FK
+        text extracted_data
+        float confidence_score "NULL 0..1"
+        string review_status "Pending|Approved|Rejected"
+        string created_at
+    }
+    app_settings {
+        string key PK
+        text value
+    }
+
+    %% ---------- Programs / Courses / Offerings ----------
+    program_categories {
+        int category_id PK
+        string code UK
+        string name UK
+        int is_active "0|1"
+    }
+    programs {
+        int program_id PK
+        string program_code "NULL UK"
+        int category_id "NULL FK"
+        string program_name
+        string plan_name "NULL legacy"
+        text description "NULL"
+        int duration_months "NULL"
+        int is_active "0|1"
+    }
+    courses {
+        int course_id PK
+        int program_id FK
+        string course_code UK
+        string course_name
+        text description "NULL"
+        int duration_months "NULL"
+        int duration_value "NULL"
+        string duration_unit "NULL DAY|WEEK|MONTH"
+        text learning_objectives "NULL"
+        int is_active "0|1"
+    }
+    course_levels {
+        int level_id PK
+        int course_id FK
+        string level_name
+        int sequence_no
+        int is_active "0|1"
+    }
+    shifts {
+        int shift_id PK
+        string shift_name UK
+        string start_time "NULL"
+        string end_time "NULL"
+        int is_active "0|1"
+    }
+    academic_terms {
+        int term_id PK
+        string term_name UK
+        string start_date
+        string end_date
+        int is_active "0|1"
+    }
+    classrooms {
+        int room_id PK
+        string room_code UK
+        string room_name UK
+        string location "NULL"
+        int capacity "NULL"
+        int is_active "0|1"
+    }
+    class_offerings {
+        int class_id PK
+        int course_id FK
+        int level_id FK
+        int shift_id FK
+        int term_id FK
+        string class_code
+        string section_name "NULL"
+        string batch_name "NULL"
+        string start_date "NULL"
+        string end_date "NULL"
+        int capacity "NULL"
+        int is_active "0|1"
+    }
+    offering_schedules {
+        int schedule_id PK
+        int offering_id FK
+        int weekday "0..6"
+        string start_time
+        string end_time
+        string valid_from
+        string valid_to "NULL"
+        int room_id "NULL FK"
+        string timezone
+        string status "Active|Inactive"
+        int version_no
+    }
+    student_enrollments {
+        int enrollment_id PK
+        int student_id FK
+        int program_id FK "legacy NOT NULL"
+        int class_id "NULL FK offering"
+        string start_date
+        string end_date "NULL"
+        string enrollment_status "Active|Completed|Withdrawn"
+        string created_at
+    }
+
+    %% ---------- Teachers ----------
+    teachers {
+        int teacher_id PK
+        string teacher_code UK
+        string first_name
+        string last_name "NULL"
+        string father_name "NULL"
+        string specialty "NULL"
+        string phone "NULL"
+        text address "NULL"
+        string joining_date
+        string status "Active|Inactive"
+        int commission_basis_points "NULL 0..10000 legacy"
+        string created_at
+        string updated_at
+        string gender "NULL"
+        string date_of_birth "NULL"
+        string email "NULL"
+        string national_id "NULL"
+        string province "NULL"
+        string district "NULL"
+        string education_level "NULL"
+        string employment_type "NULL"
+        string emergency_contact_name "NULL"
+        string emergency_contact_phone "NULL"
+        text notes "NULL"
+    }
+    teacher_commission_rates {
+        int rate_id PK
+        int teacher_id FK
+        int commission_basis_points "0..10000"
+        string effective_from
+        string effective_to "NULL"
+        text reason "NULL"
+        string created_at
+        string created_by
+    }
+    teacher_qualifications {
+        int qualification_id PK
+        int teacher_id FK
+        string title
+        string institution "NULL"
+        string field_of_study "NULL"
+        string level "NULL"
+        int start_year "NULL"
+        int end_year "NULL"
+        string grade "NULL"
+        string certificate_no "NULL"
+        text notes "NULL"
+        string created_at
+        string updated_at
+    }
+    teacher_documents {
+        int document_id PK
+        int teacher_id FK
+        string document_type "NATIONAL_ID|EDUCATION|CONTRACT|CERTIFICATE|RESUME|OTHER"
+        string title
+        text file_path
+        string original_name "NULL"
+        string mime_type "NULL"
+        int size_bytes "NULL"
+        string file_hash "NULL"
+        string uploaded_at
+        string uploaded_by "NULL"
+        text notes "NULL"
+    }
+    teacher_leaves {
+        int leave_id PK
+        int teacher_id FK
+        string leave_type "ANNUAL|SICK|EMERGENCY|UNPAID|OTHER"
+        string start_date
+        string end_date
+        text reason
+        string status "PENDING|APPROVED|REJECTED|CANCELLED"
+        string requested_at
+        string requested_by "NULL"
+        string decided_at "NULL"
+        string decided_by "NULL"
+        text decision_note "NULL"
+    }
+    offering_teacher_assignments {
+        int assignment_id PK
+        int offering_id FK
+        int teacher_id FK
+        string valid_from
+        string valid_to "NULL"
+        string status "Active|Inactive"
+        string confirmed_at
+        string confirmed_by
+        text override_reason "NULL"
+        int commission_basis_points "NULL override 0..10000"
+    }
+    teacher_assignments {
+        int assignment_id PK
+        int enrollment_id FK "legacy enrollment-level"
+        int teacher_id FK
+        string assigned_from
+        string assigned_to "NULL"
+        int commission_basis_points "NULL 0..10000"
+        string created_at
+        text ended_reason "NULL"
+    }
+
+    %% ---------- Attendance ----------
+    student_attendance {
+        int attendance_id PK
+        int enrollment_id FK
+        string attendance_date
+        string status "PRESENT|ABSENT|LATE|APPROVED_LEAVE|UNAPPROVED_ABSENCE"
+        text remarks "NULL"
+        string created_at
+    }
+    teacher_attendance {
+        int attendance_id PK
+        int teacher_id FK
+        string attendance_date
+        string status "PRESENT|ABSENT|LATE|APPROVED_LEAVE|UNAPPROVED_ABSENCE"
+        text remarks "NULL"
+        string created_at
+    }
+    student_leaves {
+        int leave_id PK
+        int enrollment_id FK
+        string leave_type "ANNUAL|SICK|EMERGENCY|UNPAID|OTHER"
+        string start_date
+        string end_date
+        text reason
+        string status "PENDING|APPROVED|REJECTED|CANCELLED"
+        string requested_at
+        string requested_by "NULL"
+        string decided_at "NULL"
+        string decided_by "NULL"
+        text decision_note "NULL"
+    }
+    attendance_policies {
+        int policy_id PK
+        string effective_from
+        string effective_to "NULL"
+        int unapproved_absence_fine_minor
+        int late_fine_minor
+        string currency_code
+        int approved_by_admin_id "NULL FK"
+        string created_at
+    }
+
+    %% ---------- Fees (legacy Decimal AFN) ----------
+    academic_years {
+        int id PK
+        string name UK
+        date start_date
+        date end_date
+        int months_count "CHECK=10"
+        bool is_active
+        datetime created_at
+    }
+    fee_plan_families {
+        int family_id PK
+        string family_code UK
+        string family_name
+        bool is_active
+        datetime created_at
+    }
+    fee_plans {
+        int id PK
+        int family_id "NULL FK"
+        int version_no
+        date effective_from "NULL"
+        date effective_to "NULL"
+        string approved_by "NULL"
+        int academic_year_id FK
+        string name
+        string grade_or_program "NULL"
+        string currency_code
+        bool is_active
+        datetime created_at
+    }
+    fee_components {
+        int id PK
+        int fee_plan_id FK
+        string name
+        decimal amount "Numeric(12,2)"
+        string billing_frequency "MONTHLY|ONE_TIME"
+        bool is_required
+        bool is_active
+    }
+    student_fee_assignments {
+        int id PK
+        int student_id FK
+        int enrollment_id "NULL FK"
+        int fee_plan_id FK
+        int academic_year_id FK
+        decimal monthly_amount_override "NULL"
+        int start_month "1..12"
+        int end_month "1..12"
+        datetime assigned_at
+        date billing_start_date "NULL"
+        date billing_end_date "NULL"
+        bool is_active
+    }
+    monthly_fee_charges {
+        int id PK
+        int student_fee_assignment_id FK
+        int fee_component_id FK
+        int academic_year_id FK
+        int billing_year
+        int billing_month "1..12"
+        date due_date
+        decimal amount_due "Numeric(12,2)"
+        datetime created_at
+    }
+    payments {
+        int id PK
+        string receipt_no UK
+        int student_id FK
+        datetime paid_at
+        decimal amount_received "Numeric(12,2)"
+        string payment_method "CASH|BANK|MOBILE|OTHER"
+        string reference_no "NULL"
+        string received_by "NULL"
+        text notes "NULL"
+        bool is_void
+    }
+    payment_allocations {
+        int id PK
+        int payment_id FK
+        int monthly_fee_charge_id FK
+        decimal allocated_amount "Numeric(12,2)"
+        datetime created_at
+    }
+    fee_adjustments {
+        int id PK
+        int student_fee_assignment_id FK
+        int monthly_fee_charge_id "NULL FK"
+        string adjustment_type "DISCOUNT|WAIVER|CORRECTION"
+        decimal amount "Numeric(12,2)"
+        text reason
+        string approved_by "NULL"
+        datetime created_at
+    }
+    offering_fee_plans {
+        int offering_id PK_FK
+        string valid_from PK
+        string valid_to "NULL"
+        int fee_plan_id FK
+        string approved_by
+        string approved_at
+    }
+
+    %% ---------- Finance (pul INTEGER) ----------
+    financial_periods {
+        int period_id PK
+        string period_start
+        string period_end
+        string status "OPEN|REVIEW|CLOSED"
+        int reopen_count
+        string closed_at "NULL"
+        string reopened_at "NULL"
+    }
+    financial_closes {
+        int close_id PK
+        int period_id FK "UK"
+        int admin_id FK
+        string closed_at
+        int fee_income_minor
+        int refunds_minor
+        int other_income_minor
+        int expenses_minor
+        int salary_minor
+        int receivable_minor
+        int payable_minor
+        int cash_minor
+        int bank_minor
+        int profit_loss_minor
+        string source_hash
+        text notes "NULL"
+    }
+    financial_close_snapshots {
+        int snapshot_id PK
+        int period_id FK
+        int generation
+        int admin_id FK
+        string closed_at
+        int fee_income_minor
+        int refunds_minor
+        int other_income_minor
+        int expenses_minor
+        int salary_minor
+        int receivable_minor
+        int payable_minor
+        int cash_minor
+        int bank_minor
+        int profit_loss_minor
+        string source_hash
+        text notes "NULL"
+    }
+    financial_period_reopens {
+        int reopen_id PK
+        int period_id FK
+        int admin_id FK
+        int generation
+        text reason
+        string reopened_at
+    }
+    financial_corrections {
+        int correction_id PK
+        string correction_type "ADJUSTMENT|REVERSAL"
+        string target_type "PAYMENT|MONTHLY_FEE_CHARGE|FEE_ADJUSTMENT|REFUND|EXPENSE|OTHER_INCOME|TEACHER_SALARY"
+        int target_id
+        string ledger "FEE_INCOME|REFUNDS|OTHER_INCOME|EXPENSES|SALARY|RECEIVABLE"
+        int amount_minor "signed nonzero"
+        int closed_period_id FK
+        int posting_period_id FK
+        string posted_on
+        text reason
+        string approved_by
+        int admin_id "NULL FK"
+        string created_at
+        int reversal_of_correction_id "NULL FK"
+        text notes "NULL"
+    }
+    financial_accounts {
+        int account_id PK
+        string account_name UK
+        string account_type "CASH|BANK"
+        string currency_code
+        int opening_balance_minor
+        string opening_date
+        int is_active "0|1"
+    }
+    cash_movements {
+        int movement_id PK
+        int account_id FK
+        string occurred_at
+        string direction "IN|OUT"
+        int amount_minor
+        string source_type
+        string source_id
+        string transfer_group_id "NULL"
+        string status "CONFIRMED|VOID"
+        text reason "NULL"
+    }
+    expense_categories {
+        int category_id PK
+        string code UK
+        string name UK
+        int is_active "0|1"
+    }
+    expenses {
+        int expense_id PK
+        int category_id FK
+        string incurred_on
+        text description
+        string recipient_name "NULL"
+        int amount_minor
+        int course_id "NULL FK"
+        string status "DRAFT|APPROVED|VOID"
+        string created_at
+        int approved_by_admin_id "NULL FK"
+        text reason "NULL"
+    }
+    other_income {
+        int income_id PK
+        string category
+        int amount_minor
+        string received_at
+        int account_id "NULL FK"
+        text description "NULL"
+        string status "PENDING|CONFIRMED|VOID"
+        string created_at
+    }
+    fee_refunds {
+        int refund_id PK
+        int payment_id FK
+        int amount_minor
+        text reason
+        string status "PENDING|APPROVED|REJECTED|PAID|VOID"
+        int approved_by_admin_id "NULL FK"
+        string approved_at "NULL"
+        string paid_at "NULL"
+        int account_id "NULL FK"
+        string created_at
+    }
+    refund_allocations {
+        int refund_allocation_id PK
+        int refund_id FK
+        int payment_allocation_id FK
+        int amount_minor
+    }
+
+    %% ---------- Payroll ----------
+    teacher_salaries {
+        int salary_id PK
+        int teacher_id FK
+        int period_id FK
+        int commission_basis_points "0..10000 snapshot"
+        int gross_commission_minor
+        int fine_minor
+        int adjustment_minor
+        int net_salary_minor
+        string status "DRAFT|APPROVED|PARTIALLY_PAID|PAID|VOID"
+        string calculated_at
+        int approved_by_admin_id "NULL FK"
+        string approved_at "NULL"
+        text void_reason "NULL"
+        string voided_at "NULL"
+        string voided_by "NULL"
+    }
+    teacher_salary_lines {
+        int line_id PK
+        int salary_id FK
+        int teacher_id FK
+        string line_type "FEE_RECEIVED|REFUND_ADJUSTMENT"
+        int offering_id "NULL FK"
+        int enrollment_id "NULL FK"
+        int payment_id FK
+        string payment_receipt_no
+        int payment_allocation_id FK
+        int refund_id "NULL FK"
+        int refund_allocation_id "NULL FK"
+        int monthly_fee_charge_id FK
+        int teacher_assignment_id "NULL FK"
+        string transaction_at
+        int commission_base_minor
+        int rate_bps "0..10000"
+        int commission_minor
+        string created_at
+    }
+    teacher_salary_adjustments {
+        int adjustment_id PK
+        int salary_id FK
+        string adjustment_type "BONUS|DEDUCTION|CORRECTION|REVERSAL"
+        int amount_minor "signed nonzero"
+        text reason
+        string status "PENDING|APPROVED|REJECTED"
+        string requested_at
+        string requested_by "NULL"
+        int approved_by_admin_id "NULL FK"
+        string approved_at "NULL"
+    }
+    salary_payments {
+        int salary_payment_id PK
+        int salary_id FK
+        int account_id FK
+        string receipt_no UK
+        int amount_minor
+        string paid_at
+        string payment_method
+        string status "CONFIRMED|VOID"
+        string created_at
+        text void_reason "NULL"
+        string voided_at "NULL"
+        string voided_by "NULL"
+    }
+
+    %% ---------- Admin / System ----------
+    administrator_accounts {
+        int admin_id PK "CHECK=1 singleton"
+        string username UK
+        text password_hash "PBKDF2"
+        string created_at
+        string password_changed_at
+        int failed_attempts
+        string locked_until "NULL"
+    }
+    schema_version {
+        int version PK
+        string applied_at
+    }
+
+    %% ---------- Relationships (Crow's Foot) ----------
+    students ||--o{ student_guardians : links
+    guardians ||--o{ student_guardians : linked
+    students ||--o{ student_photos : has
+    students ||--o{ student_enrollments : registers
+    students ||--o{ student_audit_logs : audited
+    students ||--o{ voice_sessions : voice
+    students ||--o{ student_fee_assignments : assigned
+    students ||--o{ payments : pays
+    voice_sessions ||--o{ ai_extractions : extracts
+
+    program_categories ||--o{ programs : categorizes
+    programs ||--o{ courses : contains
+    programs ||--o{ student_enrollments : legacy_enrolls
+    courses ||--o{ course_levels : offers
+    courses ||--o{ class_offerings : scheduled_as
+    courses ||--o{ expenses : expense_course
+    course_levels ||--o{ class_offerings : level
+    shifts ||--o{ class_offerings : shift_label
+    academic_terms ||--o{ class_offerings : term
+    class_offerings ||--o{ offering_schedules : has
+    classrooms ||--o{ offering_schedules : hosts
+    class_offerings ||--o{ student_enrollments : enrolls_into
+    class_offerings ||--o{ offering_teacher_assignments : assigned
+    class_offerings ||--o{ offering_fee_plans : priced
+    class_offerings ||--o{ teacher_salary_lines : salary_offering
+
+    teachers ||--o{ teacher_commission_rates : rates
+    teachers ||--o{ teacher_qualifications : qualifications
+    teachers ||--o{ teacher_documents : documents
+    teachers ||--o{ teacher_leaves : leaves
+    teachers ||--o{ teacher_attendance : attendance
+    teachers ||--o{ offering_teacher_assignments : teaches_offering
+    teachers ||--o{ teacher_assignments : teaches_enrollment
+    teachers ||--o{ teacher_salaries : earns
+    teachers ||--o{ teacher_salary_lines : salary_lines
+
+    student_enrollments ||--o{ student_attendance : attendance
+    student_enrollments ||--o{ student_leaves : leaves
+    student_enrollments ||--o{ teacher_assignments : assigned_teacher
+    student_enrollments ||--o{ student_fee_assignments : fee_assignment
+    student_enrollments ||--o{ teacher_salary_lines : salary_enrollment
+
+    academic_years ||--o{ fee_plans : year_plans
+    academic_years ||--o{ student_fee_assignments : year_assignments
+    academic_years ||--o{ monthly_fee_charges : year_charges
+    fee_plan_families ||--o{ fee_plans : versions
+    fee_plans ||--o{ fee_components : components
+    fee_plans ||--o{ student_fee_assignments : assigned_plan
+    fee_plans ||--o{ offering_fee_plans : offering_plan
+    fee_components ||--o{ monthly_fee_charges : charged
+    student_fee_assignments ||--o{ monthly_fee_charges : charges
+    student_fee_assignments ||--o{ fee_adjustments : adjustments
+    monthly_fee_charges ||--o{ payment_allocations : receives
+    monthly_fee_charges ||--o{ fee_adjustments : charge_adjustments
+    monthly_fee_charges ||--o{ teacher_salary_lines : salary_charge
+    payments ||--o{ payment_allocations : allocated
+    payments ||--o{ teacher_salary_lines : salary_payment
+    payments ||--o{ fee_refunds : refunds
+    payment_allocations ||--o{ refund_allocations : refunded
+    payment_allocations ||--o{ teacher_salary_lines : salary_allocation
+
+    financial_periods ||--o{ financial_closes : closes
+    financial_periods ||--o{ financial_close_snapshots : snapshots
+    financial_periods ||--o{ financial_period_reopens : reopens
+    financial_periods ||--o{ teacher_salaries : salary_period
+    financial_periods ||--o{ financial_corrections : closed_corrections
+    financial_periods ||--o{ financial_corrections : posting_corrections
+    financial_corrections ||--o{ financial_corrections : reverses
+    administrator_accounts ||--o{ financial_closes : approves_close
+    administrator_accounts ||--o{ financial_close_snapshots : approves_snapshot
+    administrator_accounts ||--o{ financial_period_reopens : reopens_period
+    administrator_accounts ||--o{ financial_corrections : posts_correction
+    administrator_accounts ||--o{ expenses : approves_expense
+    administrator_accounts ||--o{ fee_refunds : approves_refund
+    administrator_accounts ||--o{ teacher_salaries : approves_salary
+    administrator_accounts ||--o{ teacher_salary_adjustments : approves_adjustment
+    administrator_accounts ||--o{ attendance_policies : approves_policy
+
+    financial_accounts ||--o{ cash_movements : movements
+    financial_accounts ||--o{ other_income : income_account
+    financial_accounts ||--o{ fee_refunds : refund_account
+    financial_accounts ||--o{ salary_payments : salary_account
+    expense_categories ||--o{ expenses : categorizes
+    teacher_salaries ||--o{ teacher_salary_lines : includes
+    teacher_salaries ||--o{ teacher_salary_adjustments : adjustments
+    teacher_salaries ||--o{ salary_payments : paid_by
+    fee_refunds ||--o{ refund_allocations : allocations
+    fee_refunds ||--o{ teacher_salary_lines : salary_refund
+    refund_allocations ||--o{ teacher_salary_lines : salary_refund_alloc
+    offering_teacher_assignments ||--o{ teacher_salary_lines : salary_assignment
